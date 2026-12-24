@@ -42,6 +42,7 @@ struct NativeChatScreen: View {
     // AppThreadScreen/SchemaAppScreen owns the mode).
     let appView: Binding<String>?
     @ObservedObject private var model: ChatFeedModel
+    @ObservedObject private var signedOut = SignedOutBySpace.shared // 🤖 no message box then
     // The navigation path this screen sits on — for surfaces that hop
     // threads (a profile card's "Message them", like ElevenChatScreen's
     // "Say hi" chip).
@@ -291,11 +292,7 @@ struct NativeChatScreen: View {
     // The Threads list — this chat's threads, freshest first, so one you
     // missed is findable rather than lost behind a notification.
     @State private var showThreadList = false
-    // End conversation (#578): the destructive confirm, and the closed
-    // banner's in-flight / refusal state (inline copy, never an alert).
-    @State private var showEndConfirm = false
-    @State private var reopenBusy = false
-    @State private var reopenNote: String?
+    @State private var showEndConfirm = false // End conversation (#578): the destructive confirm
 
     // The group's chosen view for this session: nil = the conversation, an app
     // id = that shared app's interface (GroupAppMemory keeps it across pushes,
@@ -906,8 +903,10 @@ struct NativeChatScreen: View {
                     // the composer gives way to the closed banner — the one
                     // honest action left is Reopen.
                     Group {
-                        if model.dmClosed {
-                            dmClosedBanner
+                        if signedOut.contains(instance) {
+                            SignedOutLine().font(.subheadline).background(.bar)
+                        } else if model.dmClosed {
+                            ClosedDMBar { await store.reopenDM(thread.id) }
                         } else {
                             VStack(spacing: 0) {
                                 if let notifyOffer { notifyNudgeBar(notifyOffer) }
@@ -1339,7 +1338,7 @@ struct NativeChatScreen: View {
             // An ended DM refuses new messages — the pane goes composer-less,
             // like the channel bar giving way to the closed banner; a
             // read-only app chat never had one.
-            if !model.dmClosed, !readOnlyChat {
+            if !model.dmClosed, !readOnlyChat, !signedOut.contains(instance) {
                 Divider()
                 paneComposer
             }
@@ -1605,40 +1604,6 @@ struct NativeChatScreen: View {
     }
 
     // ---- composer ------------------------------------------------------------
-
-    // The ended-DM banner that takes the composer's place (#578): inline in
-    // the composer's layout slot — never floating over the feed. A refused
-    // reopen swaps the line for its reason (their DM door / a blip), the
-    // web's dm-closed-bar behaviour.
-    private var dmClosedBanner: some View {
-        HStack(spacing: 12) {
-            Text(reopenNote ?? "This conversation is closed.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Reopen") {
-                reopenNote = nil
-                reopenBusy = true
-                Task {
-                    switch await store.reopenDM(thread.id) {
-                    case .ok:
-                        break // the flag flips (store + model); the composer returns
-                    case .dmsClosed:
-                        reopenNote = "They're not accepting direct messages right now."
-                    case .failed:
-                        reopenNote = "Couldn't reopen — try again."
-                    }
-                    reopenBusy = false
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(reopenBusy)
-            .accessibilityHint("Reopens this conversation for both of you")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(.bar)
-    }
 
     // The native composer — the bar itself is MessageComposerBar (file
     // scope, below): one instantiable view, so the docked thread pane can

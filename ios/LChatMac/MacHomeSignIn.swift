@@ -65,6 +65,7 @@ final class MacHomeSignIn: ObservableObject {
     /// of Eleven — the window and Settings say so until the next sign-in.
     @Published private(set) var removedNotice = HomeRemoval.wasRemoved
     @Published var unsavedSignOut: HomePushOutcome? // 🤖 MacUnsavedSignOut.swift
+    @Published var keysLost: KeysLost? // 🤖 the same
 
     /// 🤖 Unlock from another device — the sealed landing's
     /// device unlock (LChatCore ApprovalRequester, the iOS twin's exact flow). The
@@ -100,7 +101,7 @@ final class MacHomeSignIn: ObservableObject {
         }
         let contents = try await HomeSync.openHandedOver(dek: dek, token: token)
         adopt(HomeSession(token: token, credentialID: "", dek: dek), method: nil)
-        let added = app.applyVault(contents.servers, removed: contents.removed)
+        let added = app.applyVault(contents)
         app.syncHome()
         phase = added > 0 ? .restored(added) : .emptyBackup
     }
@@ -182,7 +183,7 @@ final class MacHomeSignIn: ObservableObject {
     /// sign-in restores them. A last sync push first (so seconds-old changes
     /// reach the account), then the full local wipe, then a fresh relaunch
     /// (the running UI is saturated with the wiped state).
-    func signOut(from app: MacAppState, force: Bool = false) async {
+    func signOut(from app: MacAppState, force: Bool = false, losingKeys: Bool = false) async {
         if let session = HomeSessionStore.load() {
             // 🤖 Save first; wipe only what the account holds (SignOutGuard).
             let instances = app.instancesInRailOrder()
@@ -191,6 +192,7 @@ final class MacHomeSignIn: ObservableObject {
                 unsavedSignOut = outcome
                 return
             }
+            if !force, !losingKeys, let lost = KeysLost(instances) { return keysLost = lost }
             // 🤖 This Mac's key is about to be wiped — take its wrap out of the
             // vault too (never the last way in; best effort).
             await HomeSync.retireDeviceWrap(token: session.token)
@@ -264,7 +266,7 @@ final class MacHomeSignIn: ObservableObject {
         let opened = try await HomeSync.unlockWithPhrase(keys, token: token)
         await floor.value
         adopt(HomeSession(token: token, credentialID: "", dek: opened.dek), method: nil)
-        let added = app.applyVault(opened.contents.servers, removed: opened.contents.removed)
+        let added = app.applyVault(opened.contents)
         app.syncHome()
         phase = added > 0 ? .restored(added) : .emptyBackup
     }
@@ -385,7 +387,7 @@ final class MacHomeSignIn: ObservableObject {
             }
             let contents = try HomeVault.open(fetch.bytes, dek: dek)
             adopt(HomeSession(token: h.token, credentialID: h.credId, dek: dek), method: .passkey)
-            let added = app.applyVault(contents.servers, removed: contents.removed)
+            let added = app.applyVault(contents)
             app.syncHome()
             phase = added > 0 ? .restored(added) : .emptyBackup
         } catch {
@@ -441,8 +443,7 @@ final class MacHomeSignIn: ObservableObject {
             if let released = await DEKSync.release(token: fin.token) {
                 phase = .syncing
                 adopt(released.session, method: .apple)
-                let added = app.applyVault(released.contents.servers,
-                                           removed: released.contents.removed)
+                let added = app.applyVault(released.contents)
                 app.syncHome()
                 phase = added > 0 ? .restored(added) : .emptyBackup
             } else {
@@ -607,7 +608,7 @@ final class MacHomeSignIn: ObservableObject {
         case .sealed, nil:
             return .sealed
         case .unlocked(_, let contents):
-            let added = app.applyVault(contents.servers, removed: contents.removed)
+            let added = app.applyVault(contents)
             app.syncHome()
             return added > 0 ? .restored(added) : .emptyBackup
         }
@@ -664,7 +665,7 @@ final class MacHomeSignIn: ObservableObject {
         }
         adopt(HomeSession(token: result.token, credentialID: result.credentialID,
                           dek: dek), method: .passkey)
-        let added = app.applyVault(contents.servers, removed: contents.removed)
+        let added = app.applyVault(contents)
         app.syncHome()
         return added > 0 ? .restored(added) : .emptyBackup
     }
@@ -704,7 +705,7 @@ struct HomeSignInSection: View {
                         // saved spaces, the confirmation says so.
                         Task {
                             signOutRisk = await HomeSync.signOutRisk()
-                            confirmSignOut = true
+                            confirmSignOut = !model.asksAboutKeys(signOutRisk, app)
                         }
                     }
                 }

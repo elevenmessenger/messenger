@@ -77,11 +77,25 @@ public struct HomeVault {
         public var servers: [Server]
         // Optional so pre-tombstone blobs decode; nil and [] read the same.
         public var removed: [Tombstone]?
+        /// 🤖 Set when the person started fresh and this list replaced a locked one.
+        public var fresh: Fresh?
+        public var freshAt: Double? { fresh?.at }
 
-        public init(v: Int = 1, servers: [Server], removed: [Tombstone]? = nil) {
+        public init(v: Int = 1, servers: [Server], removed: [Tombstone]? = nil, fresh: Fresh? = nil) {
             self.v = v
             self.servers = servers
             self.removed = removed
+            self.fresh = fresh
+        }
+    }
+
+    /// 🤖 When a list was started fresh (epoch ms). Reading one never fails: a
+    /// date this build can't read mustn't lock someone out of their spaces.
+    public struct Fresh: Codable {
+        public var at: Double?
+        public init(at: Double?) { self.at = at }
+        public init(from decoder: Decoder) {
+            at = try? decoder.container(keyedBy: CodingKeys.self).decode(Double.self, forKey: .at)
         }
     }
 

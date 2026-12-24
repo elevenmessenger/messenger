@@ -289,9 +289,14 @@ final class MacSpaceLives {
 
     /// 🤖 The space's live object, created on first ask. The first record wins
     /// for the object's lifetime — the store the pane used to own behaved
-    /// the same way (a @StateObject keeps its first value).
+    /// the same way (a @StateObject keeps its first value). Except once the space
+    /// has turned its token away: then it can only fail, so a new one starts over.
     func live(for instance: SavedInstance) -> MacSpaceLive {
-        if let l = lives[instance.id] { return l }
+        if let l = lives[instance.id] {
+            let had = l.instance.deviceToken
+            guard had != instance.deviceToken, SpaceKeys.isRefused(had) else { return l }
+            l.stop()
+        }
         let l = MacSpaceLive(instance: instance)
         lives[instance.id] = l
         return l
@@ -311,5 +316,13 @@ final class MacSpaceLives {
     func stopAll() {
         for l in lives.values { l.stop() }
         lives = [:]
+    }
+}
+
+// 🤖 A space that turned this Mac away, given the key in the person's saved list.
+extension MacAppState: SpaceHolder {
+    func rekey(_ next: [SavedInstance]) {
+        instances = next
+        InstancesStore.save(next)
     }
 }

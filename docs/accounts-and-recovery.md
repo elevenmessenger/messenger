@@ -617,6 +617,66 @@ stays as the fallback for everything.
   holds. None of it opens anything. The relay, as before, sees a device
   token and a fixed banner per push (`docs/push-relay.md`).
 
+## 🤖 Two keys to one space (the apps)
+
+Someone who joins a space again gets a new key, and another of their devices may
+still hold the old one. The apps used to write their own key over the saved
+list's whenever they saved anything, so a star on a phone could put the old key
+back. The rule now (`SpaceKeys.swift`): a device replaces a saved key only when
+the person joined the space on that device, that key hasn't been saved yet, and
+the list still holds the key it held then. Otherwise the list keeps its key and
+the device keeps its own, so nothing is lost by guessing. The Mac, which takes
+the list's key when it refreshes, never does so over a key it hasn't saved.
+
+With the same key on both sides, each device keeps its own token. The Mac used
+to take the list's, which is usually another device's, so signing out there
+ended the Mac's session.
+
+A token can stop working: signed out elsewhere, or the person was removed and
+invited again, which leaves this device with a key the space no longer knows.
+When the live connection answers 403, the app asks the space itself (`/api/me`),
+because the hosting edge can answer 403 on its own. If the space says "not a
+member", a dead token is never saved, and the app reads the list again at once.
+If the list has another key or token for that space, the app asks the space about
+that one too, and takes it only if the space says it belongs to a member. If that
+replaces a key the list has never held, the old one is set aside in the keychain,
+not discarded. The iPhone and the Mac follow the same rule.
+
+If the list has nothing that works, as when someone was removed and not invited
+back, everything stays on the device to read, and the app says the space has
+signed them out (`SignedOutBySpace.swift`). The line takes the message box's
+place in a chat, and on the iPhone it's above the space's chats too. It needs the
+space's own refusal and a list read since, so a lost connection, an error or a
+sleeping space never shows it. Someone who isn't signed in to Eleven, or whose
+list is locked, isn't told yet.
+
+Every chat kept in memory is tied to its token as well as its thread key, so an
+open chat is built again when the token is replaced. The chats already on the
+device stay in the list until the space answers with the ones this person is in
+now. Chats they are no longer in then leave the list. With the same key, that is
+all of them kept; with a new one, only the chats they have been added to since.
+
+Starting fresh replaces the list, and home deletes the old one after 30 days. So
+when the list's "started fresh" date changes, the keys the old list held stop
+counting as saved until the new list turns out to have them. A device that holds
+one keeps it, and sets it aside if the list's key ever replaces it, or if the
+person joins the space again there. The device still remembers that the old list
+held them, so none of them is taken for a newer key. Combining two accounts can
+change the date on a list that was never replaced: that list still has its keys,
+so the next read settles it.
+
+Signing out of an app removes its keys, and one the list has another key to
+can't be fetched back by signing in again. So the app says which spaces that's
+about before it signs out (`KeysLost.swift`), and the person decides. That
+replaces the usual question. When this device is the only way into the list,
+that comes first and the keys are asked about once the save is done. A key made
+by joining here isn't mentioned, because the save before signing out takes it.
+Nor is a space the list has never had a key to: that save either puts it there
+or says it couldn't.
+
+One thing is still open: a list with two keys to one space holds only one of
+them. Keeping both is a later step.
+
 ## 🤖 Removing a device (it sticks)
 
 **Decision (Paul, 2026-10-03, option B):** removing a device from *Your

@@ -16,20 +16,25 @@ class FakeHomeTestCase: XCTestCase {
 
     private var home: String { ProcessInfo.processInfo.environment["FAKE_HOME"] ?? "" }
 
+    static let key = String(repeating: "A", count: 43) // opens the made-up accounts' lists
+
+    private static let bookClub = #"[{"origin":"https://space.invalid","deviceToken":"t","screenName":"Sam","userPub":"","userPriv":"","myUserId":"u1","groupName":"Book club"}]"#
+
     /// `key`: an account this phone can open, rather than a locked one.
     /// `passkey`: signed out, with a made-up passkey that signs in to `token`
     /// but whose answer doesn't open the list. `fix`: signed in, with a space, and
     /// what the saved key derives when "Fix this" asks for it ("" = it can't).
-    func launch(_ token: String, key: String? = nil, passkey: String? = nil, fix: String? = nil) {
+    /// `spaces`: the ones on this phone, as JSON of [SavedInstance].
+    func launch(_ token: String, key: String? = nil, passkey: String? = nil, fix: String? = nil, spaces: String? = nil) {
         app = XCUIApplication()
         app.launchEnvironment["LCHAT_TEST_HOME_KEY"] = key
+        app.launchEnvironment["LCHAT_TEST_SPACES"] = spaces ?? (fix == nil ? nil : Self.bookClub)
         app.launchEnvironment["LCHAT_HOME_BASE"] = home
         if let passkey {
             app.launchEnvironment["LCHAT_TEST_PASSKEY"] = "\(token)/\(passkey)/" + String(repeating: "A", count: 43)
         } else {
             if let fix {
                 app.launchEnvironment["LCHAT_TEST_PASSKEY"] = "\(token)/fix/\(fix)"
-                app.launchEnvironment["LCHAT_TEST_SPACE"] = "Book club"
             }
             app.launchEnvironment["LCHAT_TEST_HOME_TOKEN"] = token
         }
@@ -86,14 +91,18 @@ class FakeHomeTestCase: XCTestCase {
     }
 
     /// Play the other device (fake-home.mjs, /test/…).
-    func otherDevice(_ does: String, line: UInt = #line) {
+    @discardableResult
+    func otherDevice(_ does: String, line: UInt = #line) -> Data {
+        var answer = Data()
         let done = expectation(description: does)
         var request = URLRequest(url: URL(string: home + "/test/" + does)!)
         request.httpMethod = "POST"
-        URLSession.shared.dataTask(with: request) { _, reply, _ in
+        URLSession.shared.dataTask(with: request) { data, reply, _ in
+            answer = data ?? answer
             XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 200, does, line: line)
             done.fulfill()
         }.resume()
-        wait(for: [done], timeout: 10)
+        wait(for: [done], timeout: 20)
+        return answer
     }
 }

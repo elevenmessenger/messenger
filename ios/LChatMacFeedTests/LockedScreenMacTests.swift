@@ -194,7 +194,7 @@ final class LockedScreenMacTests: MacScreenTestCase {
     /// Started fresh somewhere else. The key opens the old list home still holds, so
     /// once the new one is unlocked its spaces are here too.
     func testAfterAFreshStartTheKeyBringsTheOldSpacesBack() async throws {
-        HeldList.watch { [weak self] in _ = self?.app?.applyVault($0.servers, removed: $0.removed) }
+        HeldList.watch { [weak self] in _ = self?.app?.applyVault($0) }
         _ = try await signIn("fresh.wait", passkey: "credAAAAAAAAAAAAAAAA")
         await see("Your saved key signs you in, but it can’t open your spaces yet.")
         try await model.unlockWithPhrase("correct-horse-battery-staple-orbit-velvet-lantern", into: app)

@@ -15,6 +15,19 @@ import XCTest
 // user in the roster, instance key minted + unwrappable, label decryptable,
 // group named, setup marked complete.
 final class SpaceClaimIntegrationTests: XCTestCase {
+    /// 🤖 A token the space has cancelled is refused on the live connection, and
+    /// the space confirms it: what lets a Mac turn to the saved list's key.
+    @MainActor func testACancelledTokenIsNoticed() async throws {
+        guard let origin = ProcessInfo.processInfo.environment["LCHAT_ITEST_ORIGIN"] else { throw XCTSkip("set LCHAT_ITEST_ORIGIN to run") }
+        let token = "cancelled-" + UUID().uuidString
+        let told = expectation(forNotification: SpaceKeys.tokenRefused, object: nil)
+        let socket = try XCTUnwrap(ChatSocket(baseURL: URL(string: origin)!, token: token))
+        socket.start()
+        await fulfillment(of: [told], timeout: 5)
+        socket.stop()
+        XCTAssertTrue(SpaceKeys.isRefused(token))
+    }
+
     func testClaimSetupInviteAgainstRealServer() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let origin = env["LCHAT_ITEST_ORIGIN"], let admin = env["LCHAT_ITEST_ADMIN_TOKEN"] else {

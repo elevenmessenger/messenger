@@ -297,11 +297,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // approval inbox follows every session change (sign-in, unlock,
         // a fresh vault's first write, sign-out).
         Task { await HomeSync.ensureDeviceWrap() }
+        NotificationCenter.default.addObserver(forName: SpaceKeys.tokenRefused, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appState?.pullHome() } // 🤖 the list may hold a key that works
+        }
         NotificationCenter.default.addObserver(forName: HomeSessionStore.didChange, object: nil,
                                                queue: .main) { _ in
             MainActor.assumeIsolated { MacApprovals.refresh() }
         }
-        HeldList.watch { [weak self] in _ = self?.appState?.applyVault($0.servers, removed: $0.removed) } // 🤖
+        HeldList.watch { [weak self] in _ = self?.appState?.applyVault($0) } // 🤖
         // "cmd and plus": the View menu's ⌘+ equivalent strictly needs the
         // shifted key (⌘⇧=), but people press ⌘= and expect bigger text —
         // Messages and Safari both accept it, so map it here. (⌘− needs no
@@ -390,7 +393,7 @@ final class MacAppState: ObservableObject {
     // Native identities, keyed by origin ({token, name, keypair}), parked in
     // the Keychain (InstancesStore) — arriving via the vault (sign-in +
     // foreground pulls); everything native reads from here.
-    private(set) var instances: [SavedInstance] { get { shared.instances } set { shared.instances = newValue } }
+    var instances: [SavedInstance] { get { shared.instances } set { shared.instances = newValue } }
     // The photo / video the lightbox is showing (nil = closed). App-level state
     // because the overlay must cover the whole window, not the pane that
     // spawned it.
@@ -699,6 +702,7 @@ final class MacAppState: ObservableObject {
            instances.contains(where: { $0.origin == origin }) {
             instances.removeAll { $0.origin == origin }
             InstancesStore.save(instances)
+            SpaceKeys.update { $0.forgetSetAside(at: origin) }
             Task { @MainActor in ComposerDraftStore.shared.removeAll(instance: origin) } // 🤖 its unsent drafts too
             Logger.identity.info("removed native identity for \(origin, privacy: .public)")
             syncHome()
@@ -740,8 +744,8 @@ final class MacAppState: ObservableObject {
             // 🤖 …and a save that didn't land last time (MacSaveLine's "Not
             // saved to your Eleven account yet") retries on each activation.
             if !fresh, HomeSaveStatus.shared.state == .failed { syncHome() }
-            if let contents = await HomeSync.pull() {
-                _ = applyVault(contents.servers, removed: contents.removed)
+            if let contents = await pullList() {
+                _ = applyVault(contents)
             }
         }
     }
@@ -780,8 +784,10 @@ final class MacAppState: ObservableObject {
     /// order to the rail (Mac-only chats tail). Returns how many servers were
     /// NEW to this Mac. The caller pushes after, so the write-back reflects
     /// the merged state (the iOS data-loss lesson).
-    func applyVault(_ servers: [HomeVault.Server], removed: [HomeVault.Tombstone]? = nil) -> Int {
+    func applyVault(_ list: HomeVault.Contents) -> Int {
+        let servers = list.servers, removed = list.removed
         dropTombstoned(removed)
+        let keys = SpaceKeys.update { $0.saw(list) }
         var added = 0
         for s in servers {
             guard let creds = s.credentials else { continue }   // bookmark entry
@@ -797,7 +803,7 @@ final class MacAppState: ObservableObject {
                                      archived: s.isArchived ? true : nil, userPqPriv: creds.userPqPriv)
             if let i = instances.firstIndex(where: { $0.origin == s.url }) {
                 inst.myUserId = instances[i].myUserId
-                inst = inst.keepingSeed(from: instances[i]) // an older vault copy keeps ours
+                inst = keys.land(inst, on: instances[i]) // never drops a key that was never saved
                 if inst.groupName.isEmpty { inst.groupName = instances[i].groupName }
                 inst.addedAt = instances[i].addedAt
                 instances[i] = inst
@@ -823,6 +829,7 @@ final class MacAppState: ObservableObject {
         InstancesStore.save(instances)
         MacChatsStore.save(chats)
         if selection == nil { selection = chats.first?.id }
+        rescueSpaces(from: servers, removed: removed)
         return added
     }
 
@@ -830,6 +837,7 @@ final class MacAppState: ObservableObject {
     /// the SavedInstance, ensure a rail entry, select it, and push the vault —
     /// applyVault's one-server sibling for a space born on this Mac.
     func addInstance(_ inst: SavedInstance) {
+        SpaceKeys.update { [had = instances.first { $0.origin == inst.origin }] in $0.joined(inst, over: had) }
         if let i = instances.firstIndex(where: { $0.origin == inst.origin }) {
             instances[i] = inst
         } else {

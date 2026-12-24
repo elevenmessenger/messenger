@@ -119,7 +119,7 @@ final class FeedWebCache {
             + (space ? "|space:" + (app ?? "") : (app != nil ? "|groupapps" : ""))
         // Reuse only if the page was seeded with the same thread key — a re-invite /
         // key change makes the parked page stale, so rebuild it.
-        if let e = entries[key], e.seedKey == thread.threadKeyB64 {
+        if let e = entries[key], e.seedKey == instance.seed(for: thread) {
             // A deferred app update (flagged while on screen, or "Later"):
             // this access is (re)attaching a parked page — reload it now,
             // before it's back under someone's eyes. A page that's already
@@ -174,7 +174,7 @@ final class FeedWebCache {
         if #available(iOS 16.4, macCatalyst 16.4, *) { web.isInspectable = true }
         #endif
         if let url = instance.baseURL { web.load(URLRequest(url: url)) }
-        return Entry(web: web, bridge: bridge, seedKey: thread.threadKeyB64)
+        return Entry(web: web, bridge: bridge, seedKey: instance.seed(for: thread))
     }
 
     // Runs before any page script: hand the page the embed seed for this thread.
