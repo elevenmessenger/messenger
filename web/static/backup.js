@@ -23,6 +23,8 @@ import { bytesToB64url, b64urlToBytes, generateUserKeypair, unwrapThreadKey } fr
 // 🤖 The home this space sends its person to: the configured default, or the
 // one they chose via "Sign in somewhere else" when they joined (homeorigin.js).
 import { homeOrigin, isHomeOverridden } from "./homeorigin.js";
+// 🤖 Which token goes into the list, and which stays this browser's own.
+import { confirmSaved, noteListed, tokenForList } from "./owntoken.js";
 
 const SESSION_KEY = "lchat_session"; // where shell.js keeps the signed-in session
 
@@ -97,6 +99,7 @@ export function isEnrolled() {
 // markEnrolled records a confirmed save — and settles any owed one.
 function markEnrolled() {
   localStorage.setItem(ENROLLED_KEY, "1");
+  confirmSaved();
   localStorage.removeItem(SAVE_OWED_KEY);
 }
 
@@ -343,7 +346,7 @@ export function launchEnrol(session, opts = {}) {
       // only — enroll.js strips it before persisting the backup blob.
       icon: serverIconDataURI || undefined,
       credentials: {
-        token: session.token,
+        token: tokenForList(session),
         userPub: session.userPub,
         userPriv: session.userPriv,
         userPqPriv: session.userPqPriv, // ML-KEM seed (docs/pq-key-wrap.md); absent until minted
@@ -547,6 +550,7 @@ export async function checkRestoreReturn() {
     if (!creds || !creds.token || !creds.userPub || !creds.userPriv) return null;
     const session = { token: creds.token, name: creds.name || "", userPub: creds.userPub, userPriv: creds.userPriv, userPqPriv: creds.userPqPriv };
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    noteListed(session, { used: false });
     // This session came straight from the backup, so this browser is already
     // backed up — don't nag with the "save securely" banner.
     markEnrolled();

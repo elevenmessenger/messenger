@@ -295,12 +295,17 @@ public enum HomeSync {
             if inst.isStarred { e["starred"] = true } else { e.removeValue(forKey: "starred") }
             if inst.isArchived { e["archived"] = true } else { e.removeValue(forKey: "archived") }
             var creds = (e["credentials"] as? [String: Any]) ?? [:]
-            PQSeedCarry.patch(&creds, with: inst) // before the identity fields change
-            creds["token"] = inst.deviceToken
-            creds["userPub"] = inst.userPub
-            creds["userPriv"] = inst.userPriv
-            creds["name"] = inst.screenName
-            e["credentials"] = creds
+            // 🤖 A copy without a key never replaces one that has it (the web's
+            // rule too: home/web/static/savedmerge.js).
+            let hasKey = !inst.deviceToken.isEmpty && !inst.userPriv.isEmpty
+            if hasKey || creds.isEmpty {
+                PQSeedCarry.patch(&creds, with: inst) // before the identity fields change
+                creds["token"] = inst.deviceToken
+                creds["userPub"] = inst.userPub
+                creds["userPriv"] = inst.userPriv
+                creds["name"] = inst.screenName
+                e["credentials"] = creds
+            }
             servers.append(e)
         }
         // Vault-only entries survive verbatim, tailed in their relative

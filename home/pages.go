@@ -38,9 +38,10 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderPage(w http.ResponseWriter, r *http.Request) {
 	// The page's one inline script — the pre-paint boot gate — is allowed by
 	// its content hash (pageHashes, computed from the served bytes at boot).
-	// connect-src admits https: beyond 'self' for exactly one client-side
-	// move: the last-admin check asks a saved space's own /api/me before
-	// allowing "Delete your access" (home.js checkSoleAdmin). Space hosts are
+	// connect-src admits https: beyond 'self' for exactly two client-side
+	// moves: the last-admin check asks a saved space's own /api/me before
+	// allowing "Delete your access" (home.js checkSoleAdmin), and the list asks
+	// a space saved without a name for it (homespacenames.js). Space hosts are
 	// dynamic, so they can't be allowlisted by name — and the fetch happening
 	// in the browser is the point: this server stays blind to which spaces a
 	// user holds.

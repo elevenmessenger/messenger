@@ -37,7 +37,8 @@ import {
 import {
   apiJSON, beginLogin, beginRegister, fetchBlob, putBlob, onSessionRemoved, checkRemoved,
 } from "/static/backup-core.js";
-import { mergeRemoved, spaceLabel, spaceName } from "/static/serverlist.js";
+import { spaceLabel, spaceName } from "/static/serverlist.js";
+import { mergeSaved } from "/static/savedmerge.js";
 import {
   PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
 } from "/static/sessionreuse.js";
@@ -200,8 +201,7 @@ function prefetchRegister() {
 // ---- blob save ----------------------------------------------------------------
 
 // saveVault seals the current vault and PUTs it, retrying once on a version
-// race (re-fetch, re-apply our object over the merge base, re-seal). The list
-// is tiny, so last-writer-wins per entry is fine at this stage.
+// race (re-fetch, put what changed here over what's saved now, re-seal).
 async function saveVault() {
   // 🤖 Never write a vault nothing can open: a keys map with no entries
   // would strand the spaces behind a DEK that lives only in this tab.
@@ -210,32 +210,26 @@ async function saveVault() {
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     vault.obj = pruneDeviceMeta(vault.obj, vault.keys); // labels follow the wraps
+    const sent = vault.obj.servers;
     const sealed = await sealBlob(vault.obj, dekKey, vault.keys);
     const v = await putBlob(state.token, sealed, vault.version);
     if (v !== null) {
       vault.version = v;
+      vault.was = sent; // not what's here now: it may have changed on the way
       return;
     }
     const cur = await fetchBlob(state.token);
     if (!cur) throw new Error("backup disappeared");
     let opened;
     try { opened = await openBlob(cur.bytes, dekKey); } catch { await rekeyedElsewhere(); throw removedError(); }
-    const merged = new Map(opened.obj.servers.map((s) => [s.url, s]));
-    for (const s of vault.obj.servers) merged.set(s.url, s);
-    // Tombstones union newest-per-url, except where OUR list still holds the
-    // entry — this page's list is the user's current intent, so a removal that
-    // raced in from elsewhere loses to it (and an entry we just deleted here
-    // keeps its tombstone and wins over the other writer's copy).
-    const removed = mergeRemoved(opened.obj.removed, vault.obj.removed)
-      .filter((t) => !vault.obj.servers.some((s) => s.url === t.url));
+    // 🤖 What the person did here counts; a key saved elsewhere is never lost
+    // to this tab's older copy of the space (savedmerge.js).
+    const { servers, removed } = mergeSaved({ theirs: opened.obj, ours: vault.obj, was: vault.was });
     // Method labels merge the same way: the other writer's base, ours
     // overlaid (last-writer-wins per key; a raced deletion may resurrect a
     // label — they're a nicety, that's fine at this stage).
     const methods = { ...(opened.obj.methods || {}), ...(vault.obj.methods || {}) };
-    const obj = {
-      ...opened.obj,
-      servers: [...merged.values()].filter((s) => !removed.some((t) => t.url === s.url)),
-    };
+    const obj = { ...opened.obj, servers };
     if (removed.length) obj.removed = removed; else delete obj.removed;
     if (Object.keys(methods).length) obj.methods = methods; else delete obj.methods;
     // 🤖 The keys map is theirs (a removal elsewhere must stick), except
@@ -251,7 +245,7 @@ async function saveVault() {
     const tombs = mergeTombstones(opened.obj, vault.obj);
     if (Object.keys(tombs).length) obj.removedDevices = tombs; else delete obj.removedDevices;
     const settled = reconcileTombstones({ obj, keys });
-    setVault({ obj: settled.obj, keys: settled.keys, version: cur.version });
+    setVault({ obj: settled.obj, keys: settled.keys, version: cur.version, was: opened.obj.servers });
     if (device && isTombstoned(vault.obj, device.id)) {
       deviceRemoved();
       throw removedError();
@@ -445,7 +439,8 @@ async function startFreshVault(makeKeys) {
 // needed (rekeyEnvelope reuses the body byte-for-byte), so sign-out can do
 // it from a sealed tab too. It never removes the LAST way in: a vault with
 // an empty keys map can't be opened by anyone, ever. Returns the new
-// { bytes, keys, version }, or null when there was nothing to do.
+// { bytes, keys, from, version } (it replaced version `from`), or null when
+// there was nothing to do.
 async function removeKeyEntry(token, name) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const got = await fetchBlob(token);
@@ -456,7 +451,7 @@ async function removeKeyEntry(token, name) {
     delete next[name];
     const bytes = rekeyEnvelope(got.bytes, next);
     const v = await putBlob(token, bytes, got.version);
-    if (v !== null) return { bytes, keys: next, version: v };
+    if (v !== null) return { bytes, keys: next, from: got.version, version: v };
   }
   throw new Error("could not save after retry");
 }

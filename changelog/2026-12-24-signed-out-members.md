@@ -1,0 +1,1 @@
+🤖 A member who signs out of every device no longer shows up in the admin console as an unused invite, where removing it would have deleted their messages. The console now counts them as a member, and can’t cancel or resend an invite once someone has joined.

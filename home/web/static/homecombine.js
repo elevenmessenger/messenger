@@ -10,6 +10,7 @@ import { ensureDevice, unlockWithDevice } from "/static/devicekey.js";
 import { apiJSON, fetchBlob, runLogin } from "/static/backup-core.js";
 import { friendlyCeremonyError } from "/static/ceremony-errors.js";
 import { mergeRemoved } from "/static/serverlist.js";
+import { keyed, placed } from "/static/savedmerge.js";
 import {
   combine, dekKey, device, loginBegin, OIDC_WEB, setCombine, setDevice, setPendingIntent,
   setProvisioned, state, vault,
@@ -274,7 +275,8 @@ async function combineAbsorb(absDek, passkey) {
     // the SURVIVOR's live list still carries the entry.
     const before = (vault.obj.servers || []).length;
     const merged = new Map((opened.obj.servers || []).map((sv) => [sv.url, sv]));
-    for (const sv of vault.obj.servers || []) merged.set(sv.url, sv);
+    // 🤖 …except that an entry with no key never replaces one that has it.
+    for (const sv of vault.obj.servers || []) merged.set(sv.url, placed(keyed(sv, merged.get(sv.url)), sv));
     const removed = mergeRemoved(opened.obj.removed, vault.obj.removed)
       .filter((t) => !(vault.obj.servers || []).some((sv) => sv.url === t.url));
     vault.obj.servers = [...merged.values()].filter((sv) => !removed.some((t) => t.url === sv.url));
