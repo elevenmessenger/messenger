@@ -23,7 +23,10 @@ export function reading(status, body) {
 // nextStep, pure: the space refused `mine`, the token this page is using.
 // stored: the session this browser holds now. listed: what the space says of
 // the saved list's token, if this browser knows another one ("" when it doesn't).
-export function nextStep({ mine, stored, listed }) {
+// embedded: a page inside the iPhone or Mac app. The app hands it its token, and
+// nothing is stored, so loading again would only be refused again, for ever.
+export function nextStep({ mine, stored, listed, embedded }) {
+  if (embedded) return "say"; // seen only where a composer would be
   // Another tab signed out, or joined again: this page is only out of date.
   if (!stored || stored.token !== mine) return "reload";
   if (listed === "member") return "adopt"; // the same key, and a token that works
@@ -54,7 +57,7 @@ async function look(mine) {
     return away;
   }
   const other = listedToken(mine);
-  const step = nextStep({ mine, stored: storedSession(), listed: other ? await ask(other) : "" });
+  const step = nextStep({ mine, stored: storedSession(), listed: other ? await ask(other) : "", embedded: !!window.__lchatEmbed });
   if (step === "adopt") useListedToken(mine);
   if (step === "adopt" || step === "reload") { location.reload(); return true; }
   if (step === "say" && !away) {
