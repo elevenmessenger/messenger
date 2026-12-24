@@ -20,6 +20,7 @@ enum TestDoors {
             HomeSessionStore.save(key.map { HomeSession(token: token, credentialID: "x", dek: .init(data: $0)) } ?? HomeSession(token: token))
         }
         UserDefaults.standard.removeObject(forKey: HomeSignInModel.lastSignInKey) // an earlier test's
+        WayIn.settle() // an earlier test's too: it would cover the screen
         // The spaces, as [SavedInstance], and nothing remembered about their keys.
         let spaces = env["LCHAT_TEST_SPACES"].flatMap { try? JSONDecoder().decode([SavedInstance].self, from: Data($0.utf8)) }
         InstancesStore.save(spaces ?? [])
