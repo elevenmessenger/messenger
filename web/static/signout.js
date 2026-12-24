@@ -6,7 +6,7 @@
 //              come back.
 //   again      it did so before. They may have started fresh since, or removed
 //              the space from their list, and the space can't ask: that would
-//              tell home who is in which space. So it says when to save again.
+//              tell home who is in which space. So it offers to save first.
 //   away       the space has already signed this browser out. The key it holds
 //              opens nothing now, on this browser or on their list, so there's
 //              nothing to save and no way back but a new invite.
@@ -15,7 +15,7 @@
 //              of the other two promises, and offers to save first.
 
 import { h } from "./dom.js";
-import { turnedAway, TURNED_AWAY } from "./turnedaway.js";
+import { turnedAway } from "./turnedaway.js";
 
 const WAIT_MS = 4000; // for the space's answer; after that it's "can't tell"
 
@@ -35,11 +35,11 @@ export const SIGN_OUT_WORDS = {
   },
   again: {
     title: "Sign out of this space?",
-    body: "This signs out this browser only. You saved this space to your Eleven account, so you can sign in with Eleven to come back. If you’ve started fresh or removed the space there since, save it again first.",
+    body: "Only this browser will be signed out. To come back, sign in with Eleven and pick this space from your list. Not sure it’s on your list? Save it to your Eleven account first.",
   },
   away: {
     title: "Sign out of this space?",
-    body: TURNED_AWAY,
+    body: "You’ve already been signed out of this space. If you sign out here too, the chats kept in this browser will be removed. To come back, ask one of its admins for a new invite.",
   },
   elsewhere: {
     title: "Sign out of this space?",
@@ -80,7 +80,7 @@ export async function askSignOut({ session, saved, justSaved, claimed, modal, sa
       h("p", { class: "sub", id: "signout-body" }, body),
       h("div", { class: "sheet-acts" }, {
         saved: plain, away: plain,
-        again: [button("danger-fill", "Sign out", signOut), button("secondary", "Save it again", saveAgain), cancel],
+        again: [button("danger-fill", "Sign out", signOut), button("secondary", "Save to your Eleven account", saveAgain), cancel],
       }[which] || [button("", "Save a way back in", save), button("secondary", "Sign out anyway", signOut), cancel]));
     // Enter straight after opening must not sign anyone out.
     if (saved || which === "away") card.querySelector(".sheet-acts").lastChild.focus();

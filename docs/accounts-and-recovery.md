@@ -712,7 +712,7 @@ would get back in, and never promises what the browser doesn't know:
   list's token (`owntoken.js savedHere`) and goes when they sign out. The
   browser can't see the list, so it doesn't know if the space was taken off it
   since. So the plain answer is only for the 10 minutes after home confirmed a
-  save on this page. After that, or after a reload, it says when to save again
+  save on this page. After that, or after a reload, it offers to save first
   first, and offers to.
 - *Only on this device, lost for good*: only when the space knows of nothing
   else that could hold the key (`only_here` in `/api/me`). Any other token

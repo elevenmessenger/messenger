@@ -117,7 +117,7 @@ async function asked(page) {
   const [title, body] = [await sheet(page).locator("h2").innerText(), await sheet(page).locator("p").innerText()];
   const which = Object.keys(SIGN_OUT_WORDS).find((k) => SIGN_OUT_WORDS[k].title === title && SIGN_OUT_WORDS[k].body === body);
   assert.deepEqual(await sheet(page).locator("button").allInnerTexts(),
-    { saved: ["Sign out", "Cancel"], away: ["Sign out", "Cancel"], again: ["Sign out", "Save it again", "Cancel"] }[which] || ["Save a way back in", "Sign out anyway", "Cancel"]);
+    { saved: ["Sign out", "Cancel"], away: ["Sign out", "Cancel"], again: ["Sign out", "Save to your Eleven account", "Cancel"] }[which] || ["Save a way back in", "Sign out anyway", "Cancel"]);
   assert.equal(await page.evaluate(() => document.activeElement.textContent), ["saved", "away", "again"].includes(which) ? "Cancel" : "Save a way back in", "Enter never signs out");
   return which;
 }
@@ -250,7 +250,7 @@ const cases = {
     const who = await member(), page = await restored(who);
     await stillIn(page);
     assert.equal(await asked(page), "again");
-    await sheet(page).getByRole("button", { name: "Save it again" }).click();
+    await sheet(page).getByRole("button", { name: "Save to your Eleven account" }).click();
     await atHome(page);
     await page.getByRole("button", { name: "Cancel" }).click();
     await backInSpace(page);
@@ -275,7 +275,7 @@ const cases = {
     await who.relist([], [{ url: SPACE, ts: Date.now() }]);
     assert.equal(await who.listed(), undefined);
     assert.equal(await asked(page), "again");
-    await sheet(page).getByRole("button", { name: "Save it again" }).click();
+    await sheet(page).getByRole("button", { name: "Save to your Eleven account" }).click();
     await atHome(page);
     await saveThere(page);
     await backInSpace(page);
@@ -306,7 +306,7 @@ const cases = {
     await stillIn(page);
     assert.equal(await asked(page), "again");
     const opened = page.waitForEvent("popup");
-    await sheet(page).getByRole("button", { name: "Save it again" }).click();
+    await sheet(page).getByRole("button", { name: "Save to your Eleven account" }).click();
     const there = await opened;
     assert.equal(await asked(page), "elsewhere", "not until home says so");
     await cancel(page);
