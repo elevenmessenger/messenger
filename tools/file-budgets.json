@@ -9,14 +9,14 @@
     "internal/fleet/activator.go": 1405,
     "internal/fleet/control.go": 1665,
     "internal/fleet/updater.go": 1195,
-    "internal/messenger/db.go": 5798,
-    "internal/messenger/server.go": 4726,
+    "internal/messenger/db.go": 5733,
+    "internal/messenger/server.go": 4689,
     "ios/LChat/Views/FlippedChatFeed.swift": 1022,
     "ios/LChat/Views/NativeChatScreen.swift": 2966,
     "ios/LChat/Views/SignInWithEleven.swift": 1254,
     "ios/LChat/Views/StockChatFeed.swift": 1650,
     "ios/LChatCore/Sources/LChatCore/ChatFeedModel.swift": 2886,
-    "ios/LChatCore/Sources/LChatCore/LChatAPI.swift": 1069,
+    "ios/LChatCore/Sources/LChatCore/LChatAPI.swift": 1064,
     "ios/LChatCore/Sources/LChatCore/MessageBubble.swift": 1486,
     "ios/LChatCore/Sources/LChatCore/ThreadStore.swift": 2208,
     "ios/LChatMac/FeedTableView.swift": 1183,
@@ -25,12 +25,12 @@
     "ios/LChatMac/NativeFeedView.swift": 2757,
     "ios/LChatMac/RootView.swift": 1026,
     "status/pages.go": 1060,
-    "web/static/admin.js": 1025,
+    "web/static/admin.js": 1024,
     "web/static/apps.js": 2569,
-    "web/static/apps/chat.js": 5369,
+    "web/static/apps/chat.js": 5325,
     "web/static/groupactions.js": 1484,
     "web/static/newchat.js": 1055,
     "web/static/sandbox.js": 1193,
-    "web/static/shell.js": 9330
+    "web/static/shell.js": 9289
   }
 }

@@ -58,6 +58,23 @@ set -eu
 # shellcheck source=deploy/bw-lib.sh
 . "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/bw-lib.sh"
 
+usage_line() {
+  echo "usage: release-server.sh publish [notes...] | promote <ver> edge|beta|stable | ship [--expedite] [ver]"
+}
+# The same guard as deploy/ops-release.sh, for anyone running this directly:
+# help or an unknown flag stops here, before the signing key is read.
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) usage_line; exit 0 ;;
+  esac
+done
+for arg in "$@"; do
+  case "${1:-}:$arg" in
+    ship:--expedite) ;;
+    *:-*) echo "release-server: unknown flag $arg" >&2; usage_line >&2; exit 2 ;;
+  esac
+done
+
 REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
 # Per-commit server-<sha> build artifacts live in their own public repo so the
 # RELEASES repo's page stays human (Mac app, the rolling feed, enterprise) —
@@ -486,7 +503,7 @@ ship)
   ;;
 
 *)
-  echo "usage: release-server.sh publish [notes...] | promote <ver> edge|beta|stable | ship [ver]" >&2
+  usage_line >&2
   exit 1
   ;;
 esac

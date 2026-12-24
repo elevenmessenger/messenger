@@ -857,6 +857,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 		// scrubbed below for rows created before this migration.
 		"ALTER TABLE push_subscriptions ADD COLUMN token_hash TEXT",
 		"ALTER TABLE apns_tokens ADD COLUMN token_hash TEXT",
+		// The token kept in a member's saved list, and when each was last used (owntoken.go).
+		"ALTER TABLE device_tokens ADD COLUMN saved INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE device_tokens ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0",
 		// Bot flag: a user driven by an agent (see agent/), not a person. Only
 		// used to badge them in the UI — it grants no privilege.
 		"ALTER TABLE users ADD COLUMN is_agent INTEGER NOT NULL DEFAULT 0",
@@ -1267,28 +1270,6 @@ func (db *DB) checkAdmin(token string) bool {
 // client derives from a secret it never sends (see docs/invite-redesign.md). The
 // server can't unwrap. Claiming an invite mints a device token for ongoing auth.
 
-type User struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	CreatedAt int64  `json:"created_at"`
-	// Devices is how many devices have claimed in (0 = invited but not joined).
-	Devices int `json:"devices"`
-	// JoinedAt is when they first claimed a device (nil until they join).
-	JoinedAt *int64 `json:"joined_at,omitempty"`
-	// Pending is true while an unused, unexpired invite link is still out there.
-	Pending bool `json:"pending"`
-	// PendingDM is true when that pending invite drops them into a DM (a member's
-	// in-app invite), vs a bare admin invite. The admin doesn't re-send DM invites —
-	// the inviting member does, in-app.
-	PendingDM bool `json:"pending_dm"`
-	// IsAgent marks a bot, so the console can badge it and offer "Edit bot".
-	IsAgent bool `json:"is_agent,omitempty"`
-	// Kind is "ai" or "bot" for agents (drives the admin AI/BOT badge); "" for people.
-	Kind string `json:"kind,omitempty"`
-	// Role is 'admin' | 'moderator' | 'member' (authorisation only, no keys).
-	Role string `json:"role"`
-}
-
 func (db *DB) createUser(label string) (string, error) {
 	id, err := tokens.New()
 	if err != nil {
@@ -1314,46 +1295,6 @@ func (db *DB) createDeviceToken(userID, label string) (string, error) {
 		return "", err
 	}
 	return tok, nil
-}
-
-func (db *DB) listUsers() ([]User, error) {
-	now := time.Now().Unix()
-	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, u.created_at, COALESCE(u.is_agent, 0), COALESCE(u.role, 'member'),
-		  (SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = u.id),
-		  (SELECT MIN(d.created_at) FROM device_tokens d WHERE d.user_id = u.id),
-		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
-		     AND k.used_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)),
-		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
-		     AND k.thread_id IS NOT NULL AND k.used_at IS NULL),
-		  COALESCE((SELECT kind FROM bot_configs b WHERE b.user_id = u.id), 'ai')
-		FROM users u ORDER BY u.created_at DESC`, now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []User{}
-	for rows.Next() {
-		var u User
-		var joinedAt sql.NullInt64
-		var pending, pendingDM, isAgent int
-		var kind string
-		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Role, &u.Devices, &joinedAt, &pending, &pendingDM, &kind); err != nil {
-			return nil, err
-		}
-		if joinedAt.Valid {
-			j := joinedAt.Int64
-			u.JoinedAt = &j
-		}
-		u.Pending = pending > 0
-		u.PendingDM = pendingDM > 0
-		u.IsAgent = isAgent != 0
-		if u.IsAgent {
-			u.Kind = kind
-		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
 }
 
 // setUserLabelBlob stores a person's display name encrypted under the instance
@@ -1644,11 +1585,11 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 		return "", false, nil
 	}
 	// A user invite (one that bootstraps a pending DM) is for a not-yet-joined
-	// placeholder. Refuse once that user has joined (has a device token): otherwise a
+	// placeholder. Refuse once that user has joined (signed out or not): otherwise a
 	// second, still-unused invite for them — e.g. a re-send whose earlier link was
 	// already used — could mint a token AS them and overwrite the DM key wrapped to
 	// their real keypair, taking over the account and bricking their chat.
-	if ki.ThreadID != "" && db.deviceCount(ki.UserID) > 0 {
+	if ki.ThreadID != "" && db.hasJoined(ki.UserID) {
 		return "", false, nil
 	}
 	res, err := db.sql.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL", time.Now().Unix(), id)
@@ -1755,18 +1696,12 @@ func setUserRoleTx(tx *sql.Tx, id, role string) error {
 	return err
 }
 
-// deviceCount returns how many devices (tokens) a user currently has signed in — so
-// the client can warn before signing out the LAST one (which loses their keys).
+// deviceCount returns how many tokens a user has, i.e. whether they've joined.
+// What a person is told is devicesInUse (owntoken.go).
 func (db *DB) deviceCount(userID string) int {
 	var n int
 	db.sql.QueryRow("SELECT COUNT(*) FROM device_tokens WHERE user_id = ?", userID).Scan(&n)
 	return n
-}
-
-// deleteDeviceToken revokes a single device token (signing out on that device).
-func (db *DB) deleteDeviceToken(token string) error {
-	_, err := db.sql.Exec("DELETE FROM device_tokens WHERE token_hash = ?", tokens.Hash(token))
-	return err
 }
 
 func (db *DB) deviceTokenValid(token string) bool {
@@ -1965,11 +1900,11 @@ func (db *DB) removeUser(id string) error {
 		if err != nil {
 			return err
 		}
-		var joined int
-		if err := tx.QueryRow("SELECT COUNT(*) FROM device_tokens WHERE user_id = ?", invitee).Scan(&joined); err != nil {
+		joined, err := hasJoinedTx(tx, invitee)
+		if err != nil {
 			return err
 		}
-		if joined > 0 {
+		if joined {
 			continue // the invitee has joined; leave their real chat alone
 		}
 		if err := teardown(tid); err != nil {
