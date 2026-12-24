@@ -20,8 +20,8 @@ import { verbs } from "/static/homeverbs.js";
 import { openDevices } from "/static/homedevices.js";
 import { passkeyUsed } from "/static/homepasskeyentry.js";
 import {
-  accountHasPhrase, canMakePhrase, doRemovePhrase, focusPhraseRow, openConfirmPhrase,
-  openPhraseMake, renderPhraseGroup, setArmedPhraseRemove, setPhraseMakeFrom,
+  accountHasPhrase, canMakePhrase, doRemovePhrase, fixButton, focusPhraseRow, onlySignsIn, openConfirmPhrase,
+  openPhraseMake, renderPhraseGroup, setArmedPhraseRemove, setPhraseMakeFrom, signsOnlyBadge,
 } from "/static/homephrase.js";
 import { emptyLine } from "/static/homespaces.js";
 
@@ -251,6 +251,7 @@ export function closeMethods() {
 export function backToMethodsList(msg, kind, { reload = true } = {}) {
   showMethodsScreen("methods");
   $("methods-title").focus();
+  if (anchors) renderMethods(); // 🤖 what just changed shows now, not once the listing is back
   methodsStatus(msg || "", kind);
   if (reload) loadAnchors();
 }
@@ -427,6 +428,7 @@ function methodRow(a) {
       sub.textContent = subText;
       main.append(sub);
     }
+    if (a.kind === "passkey" && onlySignsIn(a.id)) main.append(signsOnlyBadge());
   }
   li.append(main);
 
@@ -456,6 +458,7 @@ function methodRow(a) {
     });
     li.append(yes, no);
   } else if (editingLabel !== key) {
+    if (a.kind === "passkey") li.append(...fixButton(a.id, tag || label, "methods", methodsStatus));
     li.append(rowKebab(key, def, longName, a));
   }
   return li;

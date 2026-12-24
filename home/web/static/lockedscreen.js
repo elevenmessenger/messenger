@@ -23,6 +23,7 @@ export const LINK_WORDS = {
   codesDontMatch: "They don’t match",
 };
 const LOCKED_LINE = "Your spaces are locked in this browser. Unlock them once and it’ll remember.";
+const TRIED_LINE = { noKey: lt("locked.why.noKey"), wrongKey: lt("locked.why.wrongKey") };
 const CHECKING = "Checking your spaces…";
 const FAILED = "Eleven couldn’t check your spaces just now. You may be offline.";
 
@@ -32,10 +33,11 @@ const unread = (w) => !w.phrase && !w.passkey && !w.device && !w.fresh && !w.los
 
 // lead: the best way in this account has. A saved key (one tap), then another
 // device, then a phrase. With nothing known, another device: every account
-// starts with one. `tried`: the saved key was used here and didn't open the
-// list, so it isn't led with again. It stays in the sheet.
-export function lead(ways, tried = false) {
-  return ways.passkey && !tried ? "passkey" : ways.phrase && !ways.device ? "phrase" : "device";
+// starts with one. `tried`: a saved key was used here and couldn't open the list,
+// because it has no key to it ("noKey") or one that doesn't work here
+// ("wrongKey"). That one isn't led with again. It stays in the sheet.
+export function lead(ways, tried = "") {
+  return ways.passkey && tried !== "wrongKey" ? "passkey" : ways.phrase && !ways.device ? "phrase" : "device";
 }
 
 // The link answers the button: when the button needs another device, it says
@@ -51,7 +53,7 @@ function linkFor(main, ways) {
 // couldn't be fetched, `tried` as in lead, `nd` the request to another device (approvals.js
 // newDeviceStep) and `words` its heading and line (requesterCopy). `hinted`: a
 // minute has gone by with no answer.
-export function lockedScreen({ ways = null, failed = false, tried = false, nd = { phase: "idle" }, words = { title: "", line: "" }, hinted = false }) {
+export function lockedScreen({ ways = null, failed = false, tried = "", nd = { phase: "idle" }, words = { title: "", line: "" }, hinted = false }) {
   const s = { title: lt("locked.title"), line: "", code: "", waiting: false, main: "", link: "" };
   const known = ways || {};
   switch (nd.phase) {
@@ -73,7 +75,7 @@ export function lockedScreen({ ways = null, failed = false, tried = false, nd = 
   // The last request's closing line ("said no", "ran out"), and Ask again.
   if (words.line) return { ...s, line: words.line, main: "askAgain", link: linkFor("device", ways) };
   const main = lead(ways, tried);
-  return { ...s, line: LOCKED_LINE, main, link: linkFor(main, ways) };
+  return { ...s, line: TRIED_LINE[tried] || LOCKED_LINE, main, link: linkFor(main, ways) };
 }
 
 // otherWays: what the sheet lists for this account. `main` is the way already

@@ -20,21 +20,23 @@ export const HELD_SEEN_KEY = "home_held_seen";
 // still have opens the list, never because a read failed. `lost`: a phrase is
 // the only thing that opens it, so someone who has lost theirs can say so and
 // start fresh too (the new phrase replaces the old one). `device`: some device
-// still holds a key to the list.
-export function waysBack({ keys, anchors, webauthn = true }) {
-  if (!keys || !anchors) return { phrase: false, passkey: false, device: false, fresh: false, lost: false };
+// still holds a key to the list. `tried`, the passkeys whose key didn't open it
+// here, comes back as true when that's every passkey with a key to it.
+export function waysBack({ keys, anchors, webauthn = true, tried = [] }) {
+  if (!keys || !anchors) return { phrase: false, passkey: false, device: false, fresh: false, lost: false, tried: false };
   const live = anchors.filter((a) => a.kind === "passkey").map((a) => a.id);
   // A phrase needs both halves: the server signs it in, the wrap opens the list.
   const phrase = anchors.some((a) => a.kind === "phrase") && !!keys[PHRASE_ENTRY];
-  const passkeyOpens = Object.keys(keys).some((k) => keyEntryKind(k) === "passkey" && live.includes(k));
+  const passkeys = Object.keys(keys).filter((k) => keyEntryKind(k) === "passkey" && live.includes(k));
   const { [PHRASE_ENTRY]: _half, ...rest } = keys;
   const nothingElse = !hasWayInBeyondDevices(rest, live);
   return {
     phrase,
-    passkey: passkeyOpens && webauthn,
+    passkey: passkeys.length > 0 && webauthn,
     device: Object.keys(keys).some((k) => keyEntryKind(k) === "device"),
     fresh: !phrase && nothingElse,
     lost: phrase && nothingElse,
+    tried: passkeys.length > 0 && passkeys.every((k) => tried.includes(k)),
   };
 }
 

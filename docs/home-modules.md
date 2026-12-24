@@ -258,3 +258,4 @@ screens and words, fetched only when a second way in is owed). In the same shape
 `lockedout.js` (eager, pure) and `homelockedout.js` (lazy: "I don't have another
 device" and Start fresh, fetched on the first tap). `passkeyentry.js` (pure) and
 `homepasskeyentry.js` are both eager: `showVault` calls the second on every render.
+`homekeyfix.js` ("Fix this" on a key that only signs in) is lazy.

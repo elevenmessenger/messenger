@@ -7,14 +7,14 @@
 // Eager: home.js's door returns land in these steps.
 import { apiJSON, runRegister } from "/static/backup-core.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
+import { lt } from "/static/lockoutcopy.js";
 import { t as pt } from "/static/phrasecopy.js";
 import {
   passkeyAddBegin, passkeyFlavour, setCombine, setPasskeyAddBegin, setPendingIntent,
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
-import { devicesStatus } from "/static/homedevices.js";
 import { passkeyUsed } from "/static/homepasskeyentry.js";
-import { canMakePhrase, leavePasskeyStep } from "/static/homephrase.js";
+import { canMakePhrase, leavePasskeyStep, pmStatus } from "/static/homephrase.js";
 import {
   backToMethodsList, ceremonyProof, emailStepStatus, freshProof, labelNewEmail, noteProof,
   openMethodsConfirmStep, passkeyStepStatus, PROOF_TTL_MS, resetMethodsSteps, showMethodsScreen,
@@ -225,8 +225,12 @@ export async function addPasskeyCeremony() {
     // createPasskey) carries the wrap to its first enrolment via the
     // pending stash. 🤖 A sealed tab, or a save that doesn't get through,
     // holds on until the list next shows (homepasskeyentry.js).
-    await passkeyUsed(reg);
-    if (passkeyFlavour === "unlock") { leavePasskeyStep(); devicesStatus("Added — it opens your spaces.", "ok"); return; }
+    const how = await passkeyUsed(reg);
+    if (passkeyFlavour === "unlock") {
+      leavePasskeyStep();
+      if (how === "saved") pmStatus(lt("ways.added"), "ok"); else pmStatus(lt("ways.addedNotYet"), "error");
+      return;
+    }
     backToMethodsList("Passkey added — one tap next time on this device.", "ok");
   } catch (e) {
     prefetchPasskeyAddBegin(); // options were spent — ready a retry
