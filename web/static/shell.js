@@ -163,6 +163,7 @@ import { loadTiers, applyTiers, setTierShown, subscribeToLevel, cancelLevelSub, 
 import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, maybeStartWelcome, openSetupQuickForm } from "/static/onboardingui.js";
 import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
+import { initialThreadId, openInitialMessageLink } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
 import { wireMediaView, openMediaView, closeMediaView, mediaInvalidate, mediaModerationChanged } from "/static/mediaview.js"; // Media/Links/Docs overlay
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
@@ -3253,48 +3254,6 @@ function renderApp() {
     else if (!isCoarse) target = (threads.find((t) => !hidden[t.id]) || {}).id || null;
   }
   return target ? openThread(target) : Promise.resolve();
-}
-
-// The thread id from a deep-link fragment (#thread=<id>), or null. Kept in the
-// fragment (not a query) so it never reaches the server — see sw.js.
-function initialThreadId() {
-  const m = /(?:^|[#&])thread=([^&]+)/.exec(location.hash || "");
-  return m ? decodeURIComponent(m[1]) : null;
-}
-
-// The opaque message-link token from a "Copy link" permalink fragment
-// (#l=<token>) — issue #893. Whether we arrived directly or via an
-// https://11ch.at/l/<host> redirect, the fragment survives (redirects with no
-// fragment of their own reattach the original), so this is the one landing
-// spot for both. Kept in the fragment for the same reason as #thread=: never
-// sent to this server, let alone 11ch.at's.
-function initialMessageLinkToken() {
-  const m = /(?:^|[#&])l=([^&]+)/.exec(location.hash || "");
-  return m ? decodeURIComponent(m[1]) : null;
-}
-
-// Consumes a pending #l= permalink fragment, if any: resolves the token via
-// this instance's own server (the only place that holds the key to open it —
-// internal/messenger/links.go) and jumps to the message. The resolve call itself enforces CURRENT
-// thread membership, so a stale link a since-removed member held onto simply
-// stops working — nothing here trusts the fragment's contents on faith.
-async function openInitialMessageLink() {
-  const tok = initialMessageLinkToken();
-  if (!tok) return;
-  history.replaceState(null, "", location.pathname + location.search); // consume it, like #thread=
-  try {
-    const r = await fetch(`/api/resolve-link?token=${encodeURIComponent(session.token)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: tok }),
-    });
-    if (!r.ok) return;
-    const { thread_id, message_id } = await r.json();
-    if (thread_id && message_id) await jumpToMessage(thread_id, message_id);
-  } catch {
-    // Offline / server unreachable: the app still opens normally, just without
-    // the jump — same graceful degradation as a broken #thread= deep link.
-  }
 }
 
 // Open a thread by id, tolerating one we haven't loaded yet (e.g. a notification
