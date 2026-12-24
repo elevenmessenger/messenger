@@ -582,14 +582,22 @@ to take the list's, which is usually another device's, so signing out there
 ended the Mac's session.
 
 A token can stop working: signed out elsewhere, or the person was removed and
-invited again, which leaves this Mac with a key the space no longer knows. When
-the live connection answers 403, the app asks the space itself (`/api/me`),
+invited again, which leaves this device with a key the space no longer knows.
+When the live connection answers 403, the app asks the space itself (`/api/me`),
 because the hosting edge can answer 403 on its own. If the space says "not a
-member", a dead token is never saved, and the Mac takes the list's copy, key and
-all. If that replaces a key the list has never held, the old one is set aside in
-the keychain, not discarded. The iPhone doesn't do this yet: it keeps its own
-copy until the person removes the space there, and the next refresh then brings
-the list's.
+member", a dead token is never saved, and the app reads the list again at once.
+If the list has another key or token for that space, the app asks the space about
+that one too, and takes it only if the space says it belongs to a member. If that
+replaces a key the list has never held, the old one is set aside in the keychain,
+not discarded. The iPhone and the Mac follow the same rule. If the list has
+nothing that works, as when someone was removed and not invited back, nothing
+changes on the device.
+
+Every chat kept in memory is tied to its token as well as its thread key, so an
+open chat is built again when the token is replaced. The chats already on the
+device stay in the list until the space answers with the ones this person is in
+now. Chats they are no longer in then leave the list. With the same key, that is
+all of them kept; with a new one, only the chats they have been added to since.
 
 Two things are still open. Signing out of an app removes a key that was never
 saved, and nothing says so yet. And a list with two keys to one space holds only

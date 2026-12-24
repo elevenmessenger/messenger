@@ -281,7 +281,8 @@ Frontend module layout:
   it, and what the person changed in this tab still counts. Every merge uses it.
 - 🤖 `ios/LChatCore/Sources/LChatCore/SpaceKeys.swift` — which of two different
   keys to a space wins, this device's or the saved list's. When it can't tell,
-  both stay where they are. Every push and every Mac merge asks it.
+  both stay where they are. A device its space turned away takes the list's
+  once the space accepts it. Every push and every merge asks it.
 - 🤖 `home/web/static/homebilling.js` — paying for and making spaces: upgrade
   (tiers, bands, Stripe checkout/portal), keep a demo space, create a space
   (the fader + proof-of-work), the pay-first claim, the create screen.

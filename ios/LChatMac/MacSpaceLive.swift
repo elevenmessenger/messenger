@@ -318,3 +318,11 @@ final class MacSpaceLives {
         lives = [:]
     }
 }
+
+// 🤖 A space that turned this Mac away, given the key in the person's saved list.
+extension MacAppState: SpaceHolder {
+    func rekey(_ next: [SavedInstance]) {
+        instances = next
+        InstancesStore.save(next)
+    }
+}

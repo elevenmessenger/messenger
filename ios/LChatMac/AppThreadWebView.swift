@@ -395,7 +395,7 @@ final class AppWebViewCache {
         let key = instance.id + "|" + thread.id
             + (space ? "|space:" + (app ?? "") : (app != nil ? "|groupapps" : ""))
         // Reuse only if seeded with the same thread key — a re-wrap = stale page.
-        if var e = entries[key], e.seedKey == thread.threadKeyB64 {
+        if var e = entries[key], e.seedKey == instance.seed(for: thread) {
             e.lastUsed = Date()
             entries[key] = e
             // A deferred app update (flagged while on screen, or "Later"):
@@ -430,7 +430,7 @@ final class AppWebViewCache {
         web.navigationDelegate = bridge
         web.uiDelegate = bridge
         if let url = instance.baseURL { web.load(URLRequest(url: url)) }
-        let e = Entry(web: web, bridge: bridge, seedKey: thread.threadKeyB64)
+        let e = Entry(web: web, bridge: bridge, seedKey: instance.seed(for: thread))
         entries[key] = e
         while entries.count > maxEntries,
               let oldest = entries.filter({ $0.value.web.superview == nil })

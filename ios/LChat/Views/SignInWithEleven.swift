@@ -631,6 +631,7 @@ final class HomeSignInModel: ObservableObject {
         app.applyVault(contents.servers.map {
             (url: $0.url, starred: $0.isStarred, archived: $0.isArchived, name: $0.name)
         })
+        app.rescueSpaces(from: contents.servers, removed: contents.removed)
         // Device-only servers (joined before signing in) flow back up, so home
         // matches the device from the very first sign-in.
         HomeSync.pushSoon(instances: app.instances)

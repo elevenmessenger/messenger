@@ -377,7 +377,7 @@ public final class CommandHostCache {
     public func host(for instance: SavedInstance, thread: ChatThread,
                      myUserId: String, instanceKeyB64: String?) -> CommandHost {
         let key = instance.id + "|" + thread.id
-        if var e = entries[key], e.seedKey == thread.threadKeyB64 {
+        if var e = entries[key], e.seedKey == instance.seed(for: thread) {
             e.lastUsed = Date()
             entries[key] = e
             return e.host
@@ -385,7 +385,7 @@ public final class CommandHostCache {
         entries.removeValue(forKey: key)?.host.teardown()
         let host = CommandHost(instance: instance, thread: thread,
                                myUserId: myUserId, instanceKeyB64: instanceKeyB64)
-        entries[key] = Entry(host: host, seedKey: thread.threadKeyB64)
+        entries[key] = Entry(host: host, seedKey: instance.seed(for: thread))
         while entries.count > maxEntries,
               let oldest = entries.filter({ $0.value.host.web.superview == nil })
                   .min(by: { $0.value.lastUsed < $1.value.lastUsed }) {

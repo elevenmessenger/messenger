@@ -392,7 +392,7 @@ final class MacAppState: ObservableObject {
     // Native identities, keyed by origin ({token, name, keypair}), parked in
     // the Keychain (InstancesStore) — arriving via the vault (sign-in +
     // foreground pulls); everything native reads from here.
-    private(set) var instances: [SavedInstance] { get { shared.instances } set { shared.instances = newValue } }
+    var instances: [SavedInstance] { get { shared.instances } set { shared.instances = newValue } }
     // The photo / video the lightbox is showing (nil = closed). App-level state
     // because the overlay must cover the whole window, not the pane that
     // spawned it.
@@ -743,7 +743,7 @@ final class MacAppState: ObservableObject {
             // 🤖 …and a save that didn't land last time (MacSaveLine's "Not
             // saved to your Eleven account yet") retries on each activation.
             if !fresh, HomeSaveStatus.shared.state == .failed { syncHome() }
-            if let contents = await HomeSync.pull() {
+            if let contents = await pullList() {
                 _ = applyVault(contents.servers, removed: contents.removed)
             }
         }
@@ -827,6 +827,7 @@ final class MacAppState: ObservableObject {
         InstancesStore.save(instances)
         MacChatsStore.save(chats)
         if selection == nil { selection = chats.first?.id }
+        rescueSpaces(from: servers, removed: removed)
         return added
     }
 

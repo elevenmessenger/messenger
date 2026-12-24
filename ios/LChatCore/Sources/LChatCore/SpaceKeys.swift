@@ -13,9 +13,11 @@ import Foundation
 //
 // Anything else is unsure, and then both survive: the list keeps its key, and
 // this device keeps its own. Two copies of the SAME key are never in question
-// (SavedInstance.sameIdentity), and then each device keeps its own token too,
-// until the space turns it away. A Mac turned away takes the list's key too, but
-// sets its own aside rather than lose what may be the only copy.
+// (SavedInstance.sameIdentity), and then each device keeps its own token too.
+//
+// A device its space has turned away takes the list's copy, key and all, once the
+// space has said that copy works. Its own key is set aside rather than lost, as
+// it may be the only one. If the list has nothing better, nothing changes.
 //
 // Kept in the keychain, as the spaces are, and wiped with them at sign-out
 // (AppReset clears the whole service). Apart from keys set aside, only public
@@ -81,25 +83,24 @@ public struct SpaceKeys: Codable, Equatable {
         return space?.joined == inst.userPub && space?.saved.last == pub
     }
 
-    /// The list's copy of a space landing on a device that has the space (the
-    /// Mac takes the list's key; the iPhone keeps its own). A key that was never
-    /// saved stays while it works here: this is the only copy of it. With the same key, so does
-    /// this device's token: the list's is usually another device's, and signing
-    /// out there would end this device's session too.
+    /// The list's copy of a space landing on a device that has the space. A key
+    /// that was never saved stays while it works here: this is the only copy of
+    /// it. With the same key, so does this device's token: the list's is usually
+    /// another device's, and signing out there would end this device's session
+    /// too. Turned away here, only a copy the space accepts lands.
     public func landing(_ saved: SavedInstance, on ours: SavedInstance) -> SavedInstance {
         guard !ours.userPriv.isEmpty else { return saved }
-        if ours.sameIdentity(as: saved) {
-            var out = saved.keepingSeed(from: ours)
-            if !ours.deviceToken.isEmpty, !Self.isRefused(ours.deviceToken) { out.deviceToken = ours.deviceToken }
+        let same = ours.sameIdentity(as: saved), refused = Self.isRefused(ours.deviceToken)
+        let member = Self.member(saved.deviceToken)
+        if refused ? member == nil : !same && isUnsaved(ours) {
+            var out = ours
+            (out.starred, out.archived, out.groupName) = (saved.starred, saved.archived, saved.groupName)
             return out
         }
-        guard isUnsaved(ours), !Self.isRefused(ours.deviceToken) else {
-            var out = saved
-            out.myUserId = "" // another key can be another member: look it up again
-            return out
-        }
-        var out = ours
-        (out.starred, out.archived, out.groupName) = (saved.starred, saved.archived, saved.groupName)
+        var out = saved.keepingSeed(from: ours)
+        if same, !refused, !ours.deviceToken.isEmpty { out.deviceToken = ours.deviceToken }
+        // Another key can be another member: without the space's word, look it up again.
+        if refused || !same { out.myUserId = member ?? "" }
         return out
     }
 
@@ -116,14 +117,32 @@ public struct SpaceKeys: Codable, Equatable {
         return kept == Self.load() ? out : ours
     }
 
-    // ---- tokens a space has turned away, this run ----
+    /// The device's spaces, with the list's credentials in any that turned it
+    /// away and that `check` found work. The same spaces when there are none.
+    public func rescued(_ instances: [SavedInstance], from servers: [HomeVault.Server]) -> [SavedInstance] {
+        instances.map { ours in
+            guard Self.isRefused(ours.deviceToken),
+                  let c = servers.first(where: { $0.url == ours.origin })?.credentials,
+                  Self.member(c.token) != nil else { return ours }
+            var saved = ours
+            (saved.deviceToken, saved.userPub, saved.userPriv, saved.userPqPriv) = (c.token, c.userPub, c.userPriv, c.userPqPriv)
+            if let name = c.name, !name.isEmpty { saved.screenName = name }
+            return land(saved, on: ours)
+        }
+    }
+
+    // ---- tokens a space has turned away or accepted, this run ----
 
     /// Posted on the main thread when a token joins them.
     public static let tokenRefused = Notification.Name("lchat.space.tokenRefused")
     private nonisolated(unsafe) static var refused: Set<String> = []
     private nonisolated(unsafe) static var asking: Set<String> = []
+    /// Tokens from the list the space accepted, and whose they are.
+    private nonisolated(unsafe) static var members: [String: String] = [:]
 
-    static func refuse(_ token: String) { lock.withLock { _ = refused.insert(token) } }
+    static func refuse(_ token: String) { lock.withLock { _ = refused.insert(token); members[token] = nil } }
+    static func accept(_ token: String, as uid: String) { lock.withLock { members[token] = uid } }
+    private static func member(_ token: String) -> String? { lock.withLock { members[token] } }
     public static func isRefused(_ token: String) -> Bool { lock.withLock { refused.contains(token) } }
 
     /// ChatSocket was answered 403. The hosting edge can say that by itself, so
@@ -131,14 +150,37 @@ public struct SpaceKeys: Codable, Equatable {
     static func ask(_ base: URL, about token: String, session: URLSession = LChatAPI.sharedSession) async {
         guard lock.withLock({ !refused.contains(token) && asking.insert(token).inserted }) else { return }
         defer { lock.withLock { _ = asking.remove(token) } }
+        await look(base, token, session)
+        guard isRefused(token) else { return }
+        await MainActor.run { NotificationCenter.default.post(name: tokenRefused, object: nil) }
+    }
+
+    /// For each space that turned this device away, ask it whether the list's
+    /// copy works. True if one does, and `rescued` has something to do.
+    static func check(_ servers: [HomeVault.Server], for instances: [SavedInstance],
+                             session: URLSession = LChatAPI.sharedSession) async -> Bool {
+        var found = false
+        for ours in instances where isRefused(ours.deviceToken) {
+            guard let c = servers.first(where: { $0.url == ours.origin })?.credentials, !c.userPriv.isEmpty,
+                  !c.token.isEmpty, !isRefused(c.token), let base = ours.baseURL else { continue }
+            await look(base, c.token, session)
+            if member(c.token) != nil { found = true }
+        }
+        return found
+    }
+
+    /// The space's own word on a token, if it gives one.
+    private static func look(_ base: URL, _ token: String, _ session: URLSession) async {
+        struct Me: Decodable { var user_id: String?, error: String? }
         var me = URLComponents(url: base.appending(path: "/api/me"), resolvingAgainstBaseURL: false)
         me?.queryItems = [URLQueryItem(name: "token", value: token)]
         guard let url = me?.url, let (data, resp) = try? await session.data(from: url),
-              (resp as? HTTPURLResponse)?.statusCode == 403,
-              let said = try? JSONDecoder().decode([String: String].self, from: data),
-              said["error"] == "not a member" else { return }
-        refuse(token)
-        await MainActor.run { NotificationCenter.default.post(name: tokenRefused, object: nil) }
+              let said = try? JSONDecoder().decode(Me.self, from: data) else { return }
+        switch (resp as? HTTPURLResponse)?.statusCode {
+        case 403 where said.error == "not a member": refuse(token)
+        case 200: if let uid = said.user_id, !uid.isEmpty { accept(token, as: uid) }
+        default: break
+        }
     }
 
     // ---- stored ----
@@ -158,4 +200,38 @@ public struct SpaceKeys: Codable, Equatable {
             return keys
         }
     }
+}
+
+// 🤖 The app's list of spaces, on either platform.
+public protocol SpaceHolder: AnyObject {
+    var instances: [SavedInstance] { get }
+    /// The same spaces, some with another key or token. Kept and stored.
+    func rekey(_ instances: [SavedInstance])
+}
+
+public extension SpaceHolder {
+    /// The saved list, read at most every 20 seconds, unless a space has turned
+    /// this device away: then the list may hold the way back in, so look now.
+    func pullList() async -> HomeVault.Contents? {
+        await HomeSync.pull(minInterval: instances.contains { SpaceKeys.isRefused($0.deviceToken) } ? 0 : 20)
+    }
+
+    /// After any read of the list: a space that turned this device away gets the
+    /// list's key, if the space says that one works. Otherwise nothing changes.
+    @discardableResult
+    func rescueSpaces(from servers: [HomeVault.Server], removed: [HomeVault.Tombstone]?) -> Task<Void, Never> {
+        Task { @MainActor [weak self] in
+            let live = servers.filter { HomeVault.tombstonedAt(removed, url: $0.url) == 0 }
+            guard let held = self?.instances, await SpaceKeys.check(live, for: held), let self else { return }
+            let next = SpaceKeys.load().rescued(self.instances, from: live)
+            guard next != self.instances else { return }
+            self.rekey(next)
+        }
+    }
+}
+
+extension SavedInstance {
+    /// What an open chat was built with. When either part changes, a kept copy
+    /// of it can no longer read or send, and is built again.
+    public func seed(for thread: ChatThread) -> String { thread.threadKeyB64 + "|" + deviceToken }
 }

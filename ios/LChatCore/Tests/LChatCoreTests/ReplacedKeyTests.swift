@@ -126,6 +126,8 @@ final class ReplacedKeyTests: XCTestCase {
         try read()
         XCTAssertEqual(landed(held("same", addedAt: 1), on: mac).deviceToken, token)
         SpaceKeys.refuse(token)
+        XCTAssertEqual(landed(held("same", addedAt: 1), on: mac), mac, "not before the space takes the list's")
+        SpaceKeys.accept("t-same", as: "u1")
         XCTAssertEqual(landed(held("same", addedAt: 1), on: mac).deviceToken, "t-same")
         // Nor does a token that no longer works go over the list's.
         _ = try await savedKey(after: mac)
@@ -142,8 +144,10 @@ final class ReplacedKeyTests: XCTestCase {
         try read()
         XCTAssertEqual(landed(held("web", addedAt: 1), on: mac).userPriv, "k-old", "not while it may still work")
         SpaceKeys.refuse(mac.deviceToken)
+        XCTAssertEqual(landed(held("web", addedAt: 1), on: mac), mac, "not before the space takes the list's")
+        SpaceKeys.accept("t-web", as: "u2")
         let out = landed(held("web", addedAt: 1), on: mac)
-        XCTAssertEqual([out.userPriv, out.deviceToken], ["k-web", "t-web"])
+        XCTAssertEqual([out.userPriv, out.deviceToken, out.myUserId], ["k-web", "t-web", "u2"])
         // The old key is kept, once however often that happens, and counts as unsaved.
         _ = landed(held("web", addedAt: 1), on: mac)
         XCTAssertEqual(SpaceKeys.load().unsaved([out]).map(\.userPriv), ["k-old"])
@@ -154,6 +158,93 @@ final class ReplacedKeyTests: XCTestCase {
         keys = SpaceKeys.load()
         keys.saw("p-old", at: space)
         XCTAssertTrue(keys.unsaved([out]).isEmpty)
+    }
+
+    // ---- a space that turned this device away (iPhone and Mac) ----
+
+    private func listed(_ who: String, token: String) -> HomeVault.Server {
+        .init(url: space, name: "Choir", credentials: .init(token: token, userPub: "p-" + who, userPriv: "k-" + who, name: "Sam"))
+    }
+    private func says(_ status: Int, _ body: String) -> URLSession {
+        FakeMe.answer = (status, Data(body.utf8))
+        FakeMe.asked = []
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FakeMe.self]
+        return URLSession(configuration: config)
+    }
+    private func turnedAway(_ who: String) -> SavedInstance {
+        var inst = held(who, addedAt: 1, starred: true)
+        (inst.deviceToken, inst.myUserId) = ("t-gone-" + UUID().uuidString, "u-old")
+        SpaceKeys.refuse(inst.deviceToken)
+        return inst
+    }
+
+    func testTheListsKeyIsTakenOnceTheSpaceAcceptsIt() async {
+        let phone = turnedAway("old"), other = held("other", addedAt: 1), token = "t-" + UUID().uuidString
+        let list = [listed("web", token: token)]
+        let found = await SpaceKeys.check(list, for: [phone], session: says(200, #"{"user_id":"u-new"}"#))
+        XCTAssertTrue(found)
+        var next = phone
+        (next.deviceToken, next.userPub, next.userPriv, next.myUserId) = (token, "p-web", "k-web", "u-new")
+        XCTAssertEqual(SpaceKeys.load().rescued([other, phone], from: list), [other, next], "only that space, and its star stays")
+        XCTAssertEqual(SpaceKeys.load().unsaved([next]).map(\.userPriv), ["k-web", "k-old"], "the old key is kept")
+    }
+
+    /// Signed out from elsewhere: the same person, so nothing is set aside.
+    func testTheSameKeyTakesOnlyTheListsToken() async {
+        let phone = turnedAway("same"), token = "t-" + UUID().uuidString
+        let list = [listed("same", token: token)]
+        _ = await SpaceKeys.check(list, for: [phone], session: says(200, #"{"user_id":"u-old"}"#))
+        var next = phone
+        next.deviceToken = token
+        XCTAssertEqual(SpaceKeys.load().rescued([phone], from: list), [next])
+        XCTAssertNil(SpaceKeys.load().spaces[space]?.setAside)
+    }
+
+    /// Removed, and not invited back: whatever the list has, nothing changes.
+    func testNothingBetterInTheListChangesNothing() async {
+        let phone = turnedAway("old")
+        for (list, status, body) in [
+            ([listed("old", token: phone.deviceToken)], 403, #"{"error":"not a member"}"#), // the very same copy
+            ([listed("old", token: "t-" + UUID().uuidString)], 403, #"{"error":"not a member"}"#),
+            ([listed("web", token: "t-" + UUID().uuidString)], 403, #"{"error":"not a member"}"#),
+            ([listed("web", token: "t-" + UUID().uuidString)], 502, "<html>"), // the space didn't say
+            ([listed("web", token: "t-" + UUID().uuidString)], 200, #"{"device_count":0}"#),
+            ([], 200, #"{"user_id":"u"}"#),
+        ] {
+            let found = await SpaceKeys.check(list, for: [phone], session: says(status, body))
+            XCTAssertFalse(found)
+            XCTAssertEqual(SpaceKeys.load().rescued([phone], from: list), [phone])
+            var copy = held("web", addedAt: 1, starred: true)
+            copy.deviceToken = list.first?.credentials?.token ?? "t-none"
+            XCTAssertEqual(landed(copy, on: phone), phone, "nor on the Mac")
+        }
+        XCTAssertNil(SpaceKeys.load().spaces[space]?.setAside)
+    }
+
+    /// A phone whose own token may still work isn't touched, or even asked about.
+    func testAPhoneThatWasntTurnedAwayKeepsItsKey() async {
+        let phone = held("old", addedAt: 1), list = [listed("web", token: "t-" + UUID().uuidString)]
+        let found = await SpaceKeys.check(list, for: [phone], session: says(200, #"{"user_id":"u"}"#))
+        XCTAssertFalse(found)
+        XCTAssertEqual(FakeMe.asked, [])
+        XCTAssertEqual(SpaceKeys.load().rescued([phone], from: list), [phone])
+    }
+
+    /// A chat kept in memory was built with the old token, and can't use the new.
+    @MainActor func testAKeptChatIsBuiltAgainForANewToken() throws {
+        let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }.base64urlEncodedString()
+        let thread = ChatThread(id: "t1", kind: "self", title: "Eleven", preview: "", lastAt: 0, unread: false, pinned: false,
+                                hidden: false, members: [], threadKeyB64: key, avatar: nil, isApp: true, appId: "welcome")
+        var inst = held("same", addedAt: 1)
+        inst.origin = "https://kept.invalid"
+        let feed = NativeFeedModelCache.shared.model(for: inst, thread: thread, myUserId: "u")
+        XCTAssertTrue(feed === NativeFeedModelCache.shared.model(for: inst, thread: thread, myUserId: "u"))
+        let talk = try XCTUnwrap(ElevenConversationCache.shared.model(for: inst, thread: thread, myUserId: "u"))
+        inst.deviceToken = "t-another"
+        XCTAssertFalse(feed === NativeFeedModelCache.shared.model(for: inst, thread: thread, myUserId: "u"))
+        XCTAssertFalse(talk === ElevenConversationCache.shared.model(for: inst, thread: thread, myUserId: "u"))
+        NativeFeedModelCache.shared.model(for: inst, thread: thread, myUserId: "u").stop()
     }
 
     /// Only the space itself can say a token is dead.
@@ -211,10 +302,12 @@ private final class FakeList: URLProtocol, @unchecked Sendable {
 
 private final class FakeMe: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var answer = (200, Data())
+    nonisolated(unsafe) static var asked: [String] = []
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         XCTAssertEqual(request.url?.path, "/api/me")
+        Self.asked.append(request.url?.query ?? "")
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: Self.answer.0, httpVersion: nil,
                                                               headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Self.answer.1)
