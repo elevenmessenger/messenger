@@ -199,3 +199,42 @@ func TestNotAMemberIsOnlySaidWhenItsTrue(t *testing.T) {
 		t.Errorf("a read that failed: %d %q", code, said)
 	}
 }
+
+// "You'll lose your chats for good" is only said when nothing else could hold
+// the key, so anything that might counts, even if it hasn't been seen for years.
+func TestKeyOnlyHere(t *testing.T) {
+	r := newOwnRig(t)
+	want := func(what, tok string, want bool) {
+		t.Helper()
+		if got := r.s.db.keyOnlyHere(r.uid, tok); got != want {
+			t.Errorf("%s: only here = %v, want %v", what, got, want)
+		}
+	}
+	want("one browser, never saved", r.list, true)
+
+	other, _ := r.s.db.createDeviceToken(r.uid, "")
+	if _, err := r.s.db.sql.Exec("UPDATE device_tokens SET last_seen = 1"); err != nil {
+		t.Fatal(err)
+	}
+	want("another device, not seen for years", r.list, false)
+	r.signOut(other, false)
+	want("that one signed out", r.list, true)
+
+	// A link for adding a device carries the key until someone opens it.
+	if err := r.s.db.createKeyInvite("link", r.uid, "the key, sealed", "h", 0); err != nil {
+		t.Fatal(err)
+	}
+	want("a link they may have kept", r.list, false)
+	if _, err := r.s.db.sql.Exec("UPDATE key_invites SET used_at = 1"); err != nil {
+		t.Fatal(err)
+	}
+	want("the link, used up", r.list, true)
+
+	// Saved, by this browser or by one that has gone since.
+	own := r.own(r.list, true)
+	want("the list has it", own, false)
+	want("this is the list's token", r.list, false)
+
+	r.s.db.sql.Close()
+	want("the space can't tell", own, false)
+}

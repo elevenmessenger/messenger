@@ -669,6 +669,22 @@ restored from the list. Other tokens stop counting after 90 days without a
 connection. A closed private window looks just like a laptop that's shut, so it
 counts until then.
 
+**What signing out asks** (`web/static/signout.js`) depends on how the person
+would get back in, and never promises what the browser doesn't know:
+
+- *Saved to your account*: only when home confirmed a save of this session's
+  own key, or the browser was restored from the list. It's kept beside the
+  list's token (`owntoken.js savedHere`) and goes when they sign out. The
+  browser can't see the list, so it doesn't know if the space was taken off it
+  since.
+- *Only on this device, lost for good*: only when the space knows of nothing
+  else that could hold the key (`only_here` in `/api/me`). Any other token
+  counts, however old, and so does an unopened add-a-device link.
+- Everything else, including a space that doesn't answer, gets the middle one:
+  not saved, and coming back takes another device. A browser that saved before
+  December 24, 2026 gets it too until it saves again: all it kept was a flag
+  that didn't say whose key was saved and outlived signing out.
+
 **No pile-up.** A member can hold 10 of these browser tokens. After that, ones
 unused for 90 days make room; if there are none, the browser keeps the list's
 token.

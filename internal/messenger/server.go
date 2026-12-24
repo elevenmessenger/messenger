@@ -1143,7 +1143,7 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 	pinned, _ := s.db.userPresenceInfo(uid)
 	me := map[string]any{
 		"user_id":      uid,
-		"device_count": s.db.devicesInUse(uid, token),
+		"device_count": s.db.devicesInUse(uid, token), "only_here": s.db.keyOnlyHere(uid, token),
 		"role":         s.db.userRole(uid),
 		// The caller's pinned Away flag (not the effective state) — what the
 		// profile sheet's toggle reflects.
