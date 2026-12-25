@@ -81,7 +81,7 @@ export function startAdmin() {
 // asking the server until the whole page was reloaded, and a reload loses a
 // message that's being edited. A fetch that failed can be made again, and the
 // import then finds the files in the browser's cache.
-export const PARTS = ["adminpage", "adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "adminask", "adminoverview", "adminpeoplepage", "adminreportspage", "adminreportwords", "adminrows", "adminwords", "invitelink", "contribute-ui"];
+export const PARTS = ["adminpage", "adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "adminask", "adminlinkspage", "adminlinkwords", "adminoverview", "adminpeoplepage", "adminreportspage", "adminreportwords", "adminrows", "adminwords", "invitelink", "contribute-ui"];
 const fetchParts = () => Promise.all(PARTS.map(async (name) => {
   const path = `/static/${name}.js`;
   const r = await fetch(import.meta.resolve ? import.meta.resolve(path) : path);

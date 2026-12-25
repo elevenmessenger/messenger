@@ -158,6 +158,8 @@ export function render(state, el, ctx) {
 
   // 🤖 topic: which of the page's topics it belongs to (admintopics.js). The
   // thread's own panel shows them all, one after another.
+  // Admin's page has its own Reports and Invites and links, and hands in own.
+  const has = (topic) => !(ctx.own || []).includes(topic);
   const section = (title, topic) => {
     const s = document.createElement("div");
     s.className = N.cls("group");
@@ -166,7 +168,7 @@ export function render(state, el, ctx) {
     h.className = N.cls("eyebrow");
     h.textContent = title;
     s.appendChild(h);
-    root.appendChild(s);
+    if (has(topic)) root.appendChild(s);
     return s;
   };
   const statusLine = (parent) => {
@@ -338,7 +340,7 @@ export function render(state, el, ctx) {
     }
   };
 
-  const repaintJoins = joinLinksSection(kit);
+  if (has("invites")) joinLinksSection(kit);
 
   // ---- Privacy: sealed branding (docs/no-plaintext.md) ------------------------
   // One switch: lock the space's name, description, photo, and admin contact
@@ -442,8 +444,7 @@ export function render(state, el, ctx) {
 
   levelsSection(kit);
 
-  // Admin's page has its own Reports (adminreportspage.js).
-  if (!ctx.ownReports) reportsSection(kit);
+  if (has("reports")) reportsSection(kit);
 
   // ---- Updates ---------------------------------------------------------------
   const updSec = section("Updates", "server");
@@ -726,6 +727,4 @@ export function render(state, el, ctx) {
   // they're People (adminpeoplepage.js); the panel is for what ONLY an admin
   // can touch.
 
-  // 🤖 For the page: a request to join has just come in.
-  return repaintJoins;
 }

@@ -389,6 +389,10 @@ Frontend module layout:
   `adminrows.js`, and what they ask the server in `peoplebridge.js`, which opens
   the sealed names in the admin's own browser. `invitelink.js` is the sheet with
   a new invite's link. Browser suite: `test/admin-people.browser.mjs`.
+- 🤖 `adminlinkspage.js` — Admin's Invites and links: who's asking to join
+  (`#admin/invites/asking`), the join links with a page each, and a new one
+  (`#admin/invites/new`). Words in `adminlinkwords.js` (pure, tested). Browser
+  suite: `test/admin-invites.browser.mjs`.
 - 🤖 `adminreportspage.js` — Admin's Reports: the open and closed lists, a page for
   each report (`#admin/reports/<id>`) and what admins have done
   (`#admin/reports/log`). Words in `adminreportwords.js` (pure, tested). A question

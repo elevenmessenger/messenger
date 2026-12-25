@@ -38,9 +38,10 @@ async function tap({ ctx }, data, shut) {
 }
 
 // what's in a panel: its headings, and how many things there are to use. Not
-// its reports: the page has its own (admin-reports.browser.mjs).
+// its reports or invites: the page has its own (admin-reports.browser.mjs,
+// admin-invites.browser.mjs).
 const inside = (page, root) => page.evaluate((root) => {
-  const its = (what) => [...document.querySelector(root).querySelectorAll(what)].filter((x) => !x.closest('[data-topic="reports"]'));
+  const its = (what) => [...document.querySelector(root).querySelectorAll(what)].filter((x) => !x.closest('[data-topic="reports"], [data-topic="invites"]'));
   return { heads: its("h2").map((x) => x.textContent), uses: its("input, select, textarea, button").length };
 }, root);
 
@@ -166,7 +167,7 @@ const cases = {
       const r = document.querySelector(sel).getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
       return !hit.closest(".adminpage");
     }, sel);
-    await page.locator(".adminpage button", { hasText: "Create admin invite" }).click();
+    await page.locator(".adminpage button", { hasText: "Invite an admin…" }).click();
     await until("the invite", () => page.locator(".sheet h2", { hasText: "Admin invite" }).isVisible());
     assert.equal(await top(".overlay .sheet"), true, "in front of the page");
     await page.locator("button", { hasText: /^Done$/ }).click();
@@ -273,7 +274,7 @@ const cases = {
   },
   "it couldn't be loaded": async () => {
     // The page itself, then one of the files it's made of.
-    for (const file of ["adminpage", "adminreportspage"]) {
+    for (const file of ["adminpage", "adminlinkspage"]) {
       const { page } = await person({ serviceWorkers: "block" });
       await until("the loading cover to go", () => page.locator("#app-loading").count(), (n) => n === 0);
       await page.locator(".composer .composer-input").click();
