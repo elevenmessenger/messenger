@@ -60,7 +60,7 @@ export const DEEDS = {
   "member.warned": "warned __S__",
   "thread.removed": "removed __S__ from a group",
   "level.removed": "removed an access level from __S__",
-  "report.resolved": "resolved a report",
+  "report.resolved": "closed a report",
   "member.banned": "banned __S__",
   "invites.paused": "paused member invites",
   "invites.resumed": "resumed member invites",
