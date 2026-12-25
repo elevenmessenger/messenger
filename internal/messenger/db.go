@@ -1906,6 +1906,10 @@ func (db *DB) removeUser(id string) error {
 			if _, err := tx.Exec("DELETE FROM users WHERE id = ? AND (public_key IS NULL OR public_key = '')", invitee); err != nil {
 				return err
 			}
+			// 🤖 There's one if their join was cut short.
+			if _, err := tx.Exec("DELETE FROM device_tokens WHERE user_id = ?", invitee); err != nil {
+				return err
+			}
 		}
 	}
 

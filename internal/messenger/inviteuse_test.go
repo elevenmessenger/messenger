@@ -311,3 +311,123 @@ func TestLinksForSomeoneWhoHasJoined(t *testing.T) {
 		t.Errorf("invited back with the same key: %d", code)
 	}
 }
+
+// person is what the admin's list says about someone.
+func (r inviteRig) person(uid string) User {
+	r.t.Helper()
+	users, err := r.srv.db.listUsers()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return findUser(r.t, users, uid)
+}
+
+func (r inviteRig) resend(id, uid string) int {
+	r.t.Helper()
+	code, _ := r.call("POST", "/api/admin/key-invites", "admintok", `{"id":"`+id+`","user_id":"`+uid+`","claim_hash":"`+testClaimHash+`"}`)
+	return code
+}
+
+// Someone's only link was used up by a join that was cut short, so an admin
+// sends them another.
+func TestResendingToAJoinCutShort(t *testing.T) {
+	r := newInviteRig(t)
+	jo := r.link("one", "", "")
+	lost := r.claim("one")
+	if p := r.person(jo); !p.Joined || r.resend("soon", jo) != 409 {
+		t.Error("they could still be joining")
+	}
+	r.later()
+	if p := r.person(jo); p.Joined || p.JoinedAt != nil || p.PendingDM {
+		t.Errorf("listed as %+v", p)
+	}
+	if code := r.resend("two", jo); code != 200 {
+		t.Fatalf("resending: %d", code)
+	}
+	r.join("two")
+	if r.srv.tokenOK(lost) || !r.person(jo).Joined {
+		t.Error("they aren't in, or the browser that never finished still is")
+	}
+
+	// It can be cancelled too, and then nothing of it is left.
+	kit := r.link("three", "", "")
+	lost = r.claim("three")
+	r.later()
+	if code, _ := r.call("POST", "/api/admin/users/"+kit+"/remove", "admintok", `{"member":false}`); code != 200 || r.srv.tokenOK(lost) {
+		t.Errorf("cancelling: %d, token still good: %v", code, r.srv.tokenOK(lost))
+	}
+}
+
+// A join that did finish can't be opened again, however it's asked for.
+func TestResendingNeverReopensAJoin(t *testing.T) {
+	r := newInviteRig(t)
+	ana := r.link("one", "", "")
+	tok := r.join("one")
+	r.later()
+	if code := r.resend("two", ana); code != 409 {
+		t.Errorf("resending to a member: %d", code)
+	}
+	r.call("POST", "/api/device/signout", "", `{"token":"`+tok+`"}`)
+	if code := r.resend("two", ana); code != 409 {
+		t.Errorf("resending to a member who has signed out: %d", code)
+	}
+
+	// The link was sent while the join looked cut short, and then it finished.
+	jo := r.link("three", "", "")
+	slow := r.claim("three")
+	r.later()
+	if code := r.resend("four", jo); code != 200 {
+		t.Fatal(code)
+	}
+	if code := r.key(slow, "key-jo"); code != 200 {
+		t.Fatalf("finishing late: %d", code)
+	}
+	r.refused("four")
+	if code := r.resend("five", jo); code != 409 || !r.srv.tokenOK(slow) {
+		t.Errorf("resending: %d", code)
+	}
+
+	// Their token is in a saved list, so it's a way in that they still have.
+	pat := r.link("eight", "", "")
+	r.claim("eight")
+	r.later()
+	r.srv.db.sql.Exec("UPDATE device_tokens SET saved = 1 WHERE user_id = ?", pat)
+	if code := r.resend("nine", pat); code != 409 {
+		t.Errorf("someone with a saved token: %d", code)
+	}
+
+	// No key and no connection, but there are messages: they're somebody.
+	kit := r.link("six", "", "")
+	r.claim("six")
+	r.later()
+	dm, _, _ := r.srv.db.createUserInvite(ana, "dm", "", "boot", "self", testClaimHash, 0)
+	if _, err := r.srv.db.insertMessage(dm, "hello", kit); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.resend("seven", kit); code != 409 || !r.person(kit).Joined {
+		t.Errorf("someone who has written: %d", code)
+	}
+}
+
+// The admin's link would open a chat they have no key to. The member who
+// invited them has the one that does, and sends it from the chat.
+func TestADMInviteCutShort(t *testing.T) {
+	r := newInviteRig(t)
+	_, ana, _ := joinedMember(t, r.srv, "Ana")
+	_, jo, err := r.srv.db.createUserInvite(ana, "one", "name", "boot", "self", testClaimHash, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost := r.claim("one")
+	r.later()
+	if p := r.person(jo); p.Joined || !p.PendingDM {
+		t.Errorf("listed as %+v", p)
+	}
+	// Removing the one who invited them takes the unused invite along.
+	if err := r.srv.db.removeUser(ana); err != nil {
+		t.Fatal(err)
+	}
+	if r.srv.db.userExists(jo) || r.srv.tokenOK(lost) {
+		t.Error("something of it is left")
+	}
+}
