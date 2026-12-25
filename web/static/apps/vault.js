@@ -65,6 +65,7 @@
 // tests while still resolving to /static/apps.js in the browser.
 import { defineApp, addItem, updateItem, removeItem, currentUserId, lazyRender } from "../apps.js";
 import { ICON_LOCK } from "../icons.js";
+import { fetchFirst } from "../lazyparts.js";
 
 // parseVaultCommand pulls "<name> = <value>" out of a /vault command's args —
 // split on the FIRST "=" so a value may itself contain "=" (base64, query
@@ -341,7 +342,7 @@ export async function addOrUpdate(ctx, name, value) {
   const existing = findByName(state.items, name);
   // vaultcrypto.js loads on demand: only a locked vault needs it here.
   const body = state.keyring
-    ? { sealed: await (await import("../vaultcrypto.js")).sealValue(state.keyring.pub, value) }
+    ? { sealed: await (await fetchFirst("vault", () => import("../vaultcrypto.js"))).sealValue(state.keyring.pub, value) }
     : { value };
   // The secret's name travels as `label` (see the reducer note on why not `name`).
   if (existing) ctx.emit({ type: "vault.change", id: existing.id, aid: ctx.id(), label: name, ...body });

@@ -26,11 +26,13 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// ErrGone means Apple reported the device token is dead (HTTP 410 or a
-// BadDeviceToken reason). Callers should prune the token.
+// ErrGone means Apple will never deliver to this device token through this
+// client: it's dead (HTTP 410 or a BadDeviceToken reason), or it belongs to
+// another app (DeviceTokenNotForTopic, see post). Callers should prune the token.
 var ErrGone = errors.New("apns: token gone")
 
 // ParseKey turns the .p8 auth key — PEM, or base64 of the PEM (easier to pass
@@ -90,6 +92,9 @@ type Client struct {
 	mu     sync.Mutex
 	jwt    string
 	jwtAge time.Time
+
+	// 🤖 Apple has taken a push from this client, so its topic is right.
+	accepted atomic.Bool
 }
 
 // New builds a Client from the raw key material + identifiers. It returns an
@@ -298,10 +303,19 @@ func (c *Client) post(deviceToken string, sandbox bool, payload []byte) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		c.accepted.Store(true)
 		return nil
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
 	if resp.StatusCode == http.StatusGone || bytes.Contains(body, []byte("BadDeviceToken")) {
+		return ErrGone
+	}
+	// 🤖 The token was issued to an app with another bundle id: a build someone
+	// signed themselves, or one from before the app's id changed. It will never
+	// work here. But a mistyped topic gets the same answer for EVERY token, and
+	// pruning on that would empty the list, so it only counts once Apple has
+	// taken a push from this client. Until then it's an ordinary error.
+	if bytes.Contains(body, []byte("DeviceTokenNotForTopic")) && c.accepted.Load() {
 		return ErrGone
 	}
 	return fmt.Errorf("apns: status %d body=%q", resp.StatusCode, body)

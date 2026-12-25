@@ -109,6 +109,36 @@ func TestSendClassifiesResponses(t *testing.T) {
 	}
 }
 
+// 🤖 Another app's token is gone, but only once this client's own topic has been
+// shown to work: with a mistyped topic Apple refuses every token this way, and
+// each of those must be kept.
+func TestSendAnotherAppsToken(t *testing.T) {
+	const live, other = "aaaaaaaa", "0123abcd"
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, other) {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"reason":"DeviceTokenNotForTopic"}`))
+		}
+	}))
+	defer stub.Close()
+	c := newTestClient(t, stub.URL)
+
+	for range 2 { // refusals alone never prove the topic
+		if err := c.Send(other, false, "th", "blob", 1, 1); err == nil || errors.Is(err, ErrGone) {
+			t.Fatalf("before any push was accepted: want a non-gone error, got %v", err)
+		}
+	}
+	if err := c.Send(live, false, "th", "blob", 1, 1); err != nil {
+		t.Fatalf("live token: want nil, got %v", err)
+	}
+	if err := c.Send(other, false, "th", "blob", 1, 1); !errors.Is(err, ErrGone) {
+		t.Errorf("after a push was accepted: want ErrGone, got %v", err)
+	}
+	if err := c.Send(live, false, "th", "blob", 1, 1); err != nil {
+		t.Errorf("live token afterwards: want nil, got %v", err)
+	}
+}
+
 // A non-hex token must be rejected before it can reach the URL path, and must
 // never be classified as gone.
 func TestSendRejectsBadToken(t *testing.T) {
