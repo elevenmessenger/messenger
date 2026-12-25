@@ -427,6 +427,7 @@ async function pictures(folder) {
   await at(page, "Reports");
   await post(`/api/admin/users/${dara.id}/role`, { role: "member" }, aoife.token);
   await until("told", () => page.getByText(GONE).isVisible());
+  await until("the loading cover to go", () => page.locator("#app-loading").count(), (n) => n === 0);
   await page.screenshot({ path: `${folder}/gone.png` });
 }
 
