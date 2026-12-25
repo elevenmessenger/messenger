@@ -158,19 +158,22 @@ func (s *Server) knockJoinLink(w http.ResponseWriter, r *http.Request) {
 		httpjson.Error(w, http.StatusConflict, "already requested")
 		return
 	}
-	// Every intro must be addressed to a current admin, and there must be at
-	// least one — a request nobody can read helps no one.
+	// At least one intro must be for a current admin: a request nobody can
+	// read helps no one.
 	if len(body.Blobs) == 0 || len(body.Blobs) > 32 {
 		httpjson.Error(w, http.StatusBadRequest, "bad blobs")
 		return
 	}
 	blobs := map[string]string{}
 	for _, b := range body.Blobs {
-		if b.Blob == "" || len(b.Blob) > 16*1024 || s.db.userRole(b.AdminID) != "admin" {
+		if b.Blob == "" || len(b.Blob) > 16*1024 {
 			httpjson.Error(w, http.StatusBadRequest, "bad blobs")
 			return
 		}
 		blobs[b.AdminID] = b.Blob
+	}
+	if !s.keepAdminCopies(w, blobs) {
+		return
 	}
 	s.db.purgeJoinRequests()
 	if s.db.pendingJoinRequests(linkID) >= maxPendingPerLink || s.db.pendingJoinRequests("") >= maxPendingPerSpace {

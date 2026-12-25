@@ -516,6 +516,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/tiers", s.adminTiers)
 	mux.HandleFunc("GET /api/admin/users", s.listUsers)
 	mux.HandleFunc("POST /api/admin/users/{id}/remove", s.removeUser)
+	mux.HandleFunc("POST /api/admin/users/{id}/role", s.setRole)
 	mux.HandleFunc("POST /api/admin/users/{id}/label", s.renameUser)
 	mux.HandleFunc("GET /api/admin/bots/{id}/config", s.getAdminBotConfig)
 	mux.HandleFunc("POST /api/admin/bots/{id}/config", s.setAdminBotConfig)
@@ -3219,7 +3220,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.GrantsAdmin {
-		if err := s.db.setInviteGrantsAdmin(body.ID); err != nil {
+		if err := s.db.setInviteGrantsAdmin(body.ID, s.adminActor(r)); err != nil {
 			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
@@ -3450,8 +3451,7 @@ func (s *Server) banUser(w http.ResponseWriter, r *http.Request) {
 	// Capture the key BEFORE removal deletes the row; a keyless member (a
 	// pending invitee) has nothing durable to ban — removal alone covers them.
 	pub := s.db.userPublicKey(uid)
-	if err := s.removeMember(uid); err != nil {
-		httpjson.Error(w, http.StatusInternalServerError, "db error")
+	if !s.removeMember(w, uid) {
 		return
 	}
 	if pub != "" {
@@ -3462,20 +3462,6 @@ func (s *Server) banUser(w http.ResponseWriter, r *http.Request) {
 	}
 	s.db.addAudit(s.adminActor(r), "member.banned", uid, "", "", "")
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// adminActor resolves who performed an admin action for the audit log: the
-// admin member's uid when the bearer is a device token, else "console" (the
-// break-glass admin token has no member identity).
-func (s *Server) adminActor(r *http.Request) string {
-	const p = "Bearer "
-	h := r.Header.Get("Authorization")
-	if strings.HasPrefix(h, p) {
-		if uid, ok := s.db.deviceTokenUser(strings.TrimSpace(strings.TrimPrefix(h, p))); ok {
-			return uid
-		}
-	}
-	return "console"
 }
 
 // postReport files a report (issue #578): queue metadata for the server, the
@@ -3519,19 +3505,22 @@ func (s *Server) postReport(w http.ResponseWriter, r *http.Request) {
 		httpjson.Error(w, http.StatusTooManyRequests, "too many reports — try again later")
 		return
 	}
-	// Every blob must be addressed to a current admin, and there must be at
-	// least one — a report nobody can read helps no one.
+	// At least one copy must be for a current admin: a report nobody can read
+	// helps no one.
 	if len(body.Blobs) == 0 || len(body.Blobs) > 32 {
 		httpjson.Error(w, http.StatusBadRequest, "bad blobs")
 		return
 	}
 	blobs := map[string]string{}
 	for _, b := range body.Blobs {
-		if b.Blob == "" || len(b.Blob) > 64*1024 || s.db.userRole(b.AdminID) != "admin" {
+		if b.Blob == "" || len(b.Blob) > 64*1024 {
 			httpjson.Error(w, http.StatusBadRequest, "bad blobs")
 			return
 		}
 		blobs[b.AdminID] = b.Blob
+	}
+	if !s.keepAdminCopies(w, blobs) {
+		return
 	}
 	id, err := s.db.createReport(uid, body.ReportedID, body.ThreadID, blobs)
 	if err != nil {
@@ -3930,28 +3919,6 @@ func (s *Server) cancelInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// ---- admin API ----------------------------------------------------------
-
-func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	const p = "Bearer "
-	h := r.Header.Get("Authorization")
-	if strings.HasPrefix(h, p) {
-		bearer := strings.TrimSpace(strings.TrimPrefix(h, p))
-		// Two ways in: the admin token (break-glass / provisioning), or a member's
-		// own device token when their user holds the admin role — so the in-app
-		// admin surface works with the session it already has. Either way this is
-		// authorisation only; no key material rides on it.
-		if s.db.checkAdmin(bearer) {
-			return true
-		}
-		if uid, ok := s.db.deviceTokenUser(bearer); ok && s.db.userRole(uid) == "admin" {
-			return true
-		}
-	}
-	httpjson.Error(w, http.StatusUnauthorized, "admin auth required")
-	return false
 }
 
 // ---- push notifications -------------------------------------------------
