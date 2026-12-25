@@ -16,6 +16,7 @@ import { makeSay, makeLiveSay, sayEvents, sayBubble } from "../eleven.js";
 import { runFlow } from "../flow.js";
 import SETUP_FLOW from "../setup.flow.js";
 import { startTour } from "../tutorial.js";
+import { fetchFirst } from "../lazyparts.js";
 import { planBeat, plansPageURL } from "../planbook.js";
 
 // One declaration of the app's prefix — N.ev("step") → the "setup.step" wire type.
@@ -186,7 +187,7 @@ function verb(name, args, env) {
     case "openInvite":
       // Lazily: newchat.js is browser-only (absolute /static imports), and
       // this module also loads under Node for the flow tests.
-      return import("../newchat.js").then((m) => m.showNewChat("invite"));
+      return fetchFirst("newchat", () => import("../newchat.js")).then((m) => m.showNewChat("invite"));
     case "openPlans": {
       // "See the paid plans": home's plans page for THIS space. A new tab, so
       // the conversation stays put and this chip's step record lands; a

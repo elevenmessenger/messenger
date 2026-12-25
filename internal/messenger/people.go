@@ -18,6 +18,10 @@ import (
 // member. So counting tokens alone mistakes a member who signed out everywhere
 // for an invite nobody used, and cancelling that "invite" deletes the member
 // and every message they wrote.
+//
+// A token on its own can also be a join that was cut short: the browser never
+// got the answer, or was closed before it sent the key. That isn't joining, so
+// another link may start it again (inviteuse.go).
 
 type User struct {
 	ID        string `json:"id"`
@@ -33,7 +37,8 @@ type User struct {
 	// Pending is true while an unused, unexpired invite link is still out there.
 	Pending bool `json:"pending"`
 	// PendingDM is true when that pending invite drops them into a DM (a member's
-	// in-app invite), vs a bare admin invite. The admin doesn't re-send DM invites —
+	// in-app invite), vs a bare admin invite. Still true of one that was used by a
+	// join that was cut short. The admin doesn't re-send DM invites —
 	// the inviting member does, in-app.
 	PendingDM bool `json:"pending_dm"`
 	// IsAgent marks a bot, so the console can badge it and offer "Edit bot".
@@ -44,15 +49,27 @@ type User struct {
 	Role string `json:"role"`
 }
 
-// joinedSQL is true for someone who has ever come in: they have a key, or a
-// device whose key hasn't arrived yet.
-const joinedSQL = `SELECT COALESCE(u.public_key, '') <> ''
-	OR EXISTS (SELECT 1 FROM device_tokens d WHERE d.user_id = u.id)
-	FROM users u WHERE u.id = ?`
+// joinTime is how long a browser gets to register its key after claiming a
+// link. The two calls run back to back, so past this the join was cut short.
+const joinTime = 2 * time.Minute
+
+func joiningSince() int64 { return time.Now().Add(-joinTime).Unix() }
+
+// inSQL is true for someone, users u, who has ever come in: they have a key, or
+// a token that has connected, is in a saved list, or was made since ?
+// (joiningSince). One who has written anything is in, whatever else is missing:
+// taking them for an unused invite would delete it. idx_messages_author keeps
+// that quick, as it's asked of everyone who hasn't joined.
+const inSQL = `(COALESCE(u.public_key, '') <> ''
+	OR EXISTS (SELECT 1 FROM device_tokens d WHERE d.user_id = u.id
+		AND (d.last_seen > 0 OR d.saved = 1 OR d.created_at > ?))
+	OR EXISTS (SELECT 1 FROM messages m WHERE m.author_hash = u.id))`
+
+const joinedSQL = "SELECT " + inSQL + " FROM users u WHERE u.id = ?"
 
 func hasJoinedTx(tx *sql.Tx, userID string) (bool, error) {
 	var joined bool
-	err := tx.QueryRow(joinedSQL, userID).Scan(&joined)
+	err := tx.QueryRow(joinedSQL, joiningSince(), userID).Scan(&joined)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -63,7 +80,7 @@ func hasJoinedTx(tx *sql.Tx, userID string) (bool, error) {
 // something that must not happen to a member.
 func (db *DB) hasJoined(userID string) bool {
 	var joined bool
-	err := db.sql.QueryRow(joinedSQL, userID).Scan(&joined)
+	err := db.sql.QueryRow(joinedSQL, joiningSince(), userID).Scan(&joined)
 	if err == sql.ErrNoRows {
 		return false
 	}
@@ -79,10 +96,10 @@ func (db *DB) listUsers() ([]User, error) {
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
 		     AND k.used_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)),
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
-		     AND k.thread_id IS NOT NULL AND k.used_at IS NULL),
+		     AND k.thread_id IS NOT NULL AND (k.used_at IS NULL OR COALESCE(u.public_key, '') = '')),
 		  COALESCE((SELECT kind FROM bot_configs b WHERE b.user_id = u.id), 'ai'),
-		  COALESCE(u.public_key, '') <> ''
-		FROM users u ORDER BY u.created_at DESC`, idleSince(now), now.Unix())
+		  `+inSQL+`
+		FROM users u ORDER BY u.created_at DESC`, idleSince(now), now.Unix(), joiningSince())
 	if err != nil {
 		return nil, err
 	}
@@ -92,16 +109,14 @@ func (db *DB) listUsers() ([]User, error) {
 		var u User
 		var joinedAt sql.NullInt64
 		var pending, pendingDM, isAgent int
-		var hasKey bool
 		var kind string
-		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Role, &u.Devices, &joinedAt, &pending, &pendingDM, &kind, &hasKey); err != nil {
+		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Role, &u.Devices, &joinedAt, &pending, &pendingDM, &kind, &u.Joined); err != nil {
 			return nil, err
 		}
-		if joinedAt.Valid {
+		if u.Joined && joinedAt.Valid {
 			j := joinedAt.Int64
 			u.JoinedAt = &j
 		}
-		u.Joined = hasKey || joinedAt.Valid // any token at all, as in joinedSQL
 		u.Pending = pending > 0
 		u.PendingDM = pendingDM > 0
 		u.IsAgent = isAgent != 0

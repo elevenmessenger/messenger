@@ -2,6 +2,7 @@
 // and the lazily loaded app UIs share: the once-per-key <style> injector, the
 // contained render-failure message, and lazyRender (an app UI fetched on first
 // open). Split out of apps.js to keep that file within its line budget.
+import { fetchFirst } from "./lazyparts.js";
 
 // injectStyles adds a <style> once, keyed so re-registration never duplicates
 // it. This is how an app ships its own CSS *inside its own file* — no edits to
@@ -37,7 +38,8 @@ export const paneMounts = new WeakMap();
 // screen most members never open. The app's light module keeps everything the
 // host needs at boot (events, commands, chatMessage, unread); `load` returns
 // the heavy module, which exports `render(state, el, ctx)` and optional
-// `styles`. After the first open the module is cached and renders stay sync.
+// `styles`; `name` is its row in PARTS (lazyparts.js). After the first open the
+// module is cached and renders stay sync.
 export function lazyRender(name, load) {
   let mod = null;
   let pending = null;
@@ -56,7 +58,7 @@ export function lazyRender(name, load) {
       }
     }, 300);
     if (!pending) {
-      pending = load().then((m) => {
+      pending = fetchFirst(name, load).then((m) => {
         injectStyles(name + "-ui", m.styles);
         return (mod = m);
       });

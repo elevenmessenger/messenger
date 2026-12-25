@@ -5,12 +5,14 @@
 // stand-in always returns a promise, so only functions whose callers don't
 // need a synchronous answer can be swapped this way. The load function must
 // use an absolute "/static/…" specifier so the page's import map sends it to
-// the same versioned URL the rest of the app uses.
-export function lazyFns(load, names) {
+// the same versioned URL the rest of the app uses. `name` is its row in PARTS.
+import { fetchFirst } from "./lazyparts.js";
+
+export function lazyFns(name, load, names) {
   let pending = null;
   const get = () => {
     if (!pending) {
-      pending = load();
+      pending = fetchFirst(name, load);
       pending.catch((e) => {
         pending = null; // a failed fetch (offline) retries on the next call
         console.error("module failed to load:", e);

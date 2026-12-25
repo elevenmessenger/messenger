@@ -255,12 +255,13 @@ func (db *DB) adoptAdminInvite(inviteID, existingUserID, claimSecret string) (bo
 		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL AND grants_admin = 1", time.Now().Unix(), inviteID)
-	if err != nil {
+	// Not an admin's any more if its maker has stopped being one.
+	if ok, err := takeInviteTx(tx, &ki); err != nil || !ok || !ki.GrantsAdmin {
 		return false, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil // already claimed, or its maker stopped being an admin
+	// The invite has done its work, so another link to it mustn't do it again.
+	if _, err := tx.Exec("UPDATE key_invites SET grants_admin = 0 WHERE user_id = ? AND used_at IS NULL", ki.UserID); err != nil {
+		return false, err
 	}
 	if err := setUserRoleTx(tx, existingUserID, "admin"); err != nil {
 		return false, err
