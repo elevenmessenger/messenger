@@ -139,6 +139,7 @@ export function botPage({ bridge, reload, leave }) {
     note.textContent = p.joined ? "" : notJoined(p.created_at);
     note.hidden = p.joined;
     if (p.joined) linkBox.hidden = true; // it's been used
+    else if (made && made.id === shown) { showLink(made.link); made = null; }
     if (asking()) return;
     repaint(acts, rows([
       !p.joined && row({ key: "link", title: A.NEW_LINK, sub: A.NEW_LINK_SUB, onclick: async () => {
@@ -176,11 +177,9 @@ export function botPage({ bridge, reload, leave }) {
       done.textContent = "";
       acts.replaceChildren();
       paint();
-      if (made && made.id === id && find()) showLink(made.link);
-      made = null;
       open();
     },
-    added: (r) => { made = r; },
+    added: (r) => { made = r; }, // its link, kept until this page has shown it
     name: () => { const p = find(); return p ? nameOf(p) : ""; },
     gone: () => !!data && !find(),
   };
