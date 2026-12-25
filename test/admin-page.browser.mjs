@@ -8,8 +8,10 @@
 //   LCHAT_PLAYWRIGHT=<path to playwright/index.mjs> node test/admin-page.browser.mjs /tmp/lchat
 //
 // LCHAT_CHROMIUM names a browser to use when Playwright's own isn't installed;
-// ONLY=<words> runs the cases with those words in their name; LCHAT_SHOTS=<an
-// existing folder> keeps pictures of the page instead of running the cases.
+// LCHAT_BROWSER=webkit (Safari's engine) or firefox tries another one, without
+// the one case only Chromium can run; ONLY=<words> runs the cases with those
+// words in their name; LCHAT_SHOTS=<an existing folder> keeps pictures of the
+// page instead of running the cases.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as C from "../web/static/crypto.js";
@@ -18,7 +20,8 @@ import { startSpace } from "./testservers.mjs";
 
 const [bin] = process.argv.slice(2);
 if (!bin) { console.error("usage: node test/admin-page.browser.mjs <lchat binary>"); process.exit(2); }
-const { chromium } = await import(process.env.LCHAT_PLAYWRIGHT || "playwright").catch(() => {
+const ENGINE = process.env.LCHAT_BROWSER || "chromium";
+const { [ENGINE]: engine } = await import(process.env.LCHAT_PLAYWRIGHT || "playwright").catch(() => {
   throw new Error("Playwright not found: point LCHAT_PLAYWRIGHT at its index.mjs");
 });
 const ADMIN = "admin-page-test", space = await startSpace(bin, { admin: ADMIN }), SPACE = space.url;
@@ -56,7 +59,7 @@ async function member({ role = "admin", knows } = {}) {
 const person = async ({ role, knows, ...opts } = {}) => browse(await member({ role, knows }), opts);
 async function browse(member, { at = "", name = "Sam", size = { width: 1200, height: 800 }, ...opts } = {}) {
   const who = { ...member };
-  who.ctx = await browser.newContext({ viewport: size, permissions: ["notifications"], ...opts });
+  who.ctx = await browser.newContext({ viewport: size, ...(ENGINE === "chromium" && { permissions: ["notifications"] }), ...opts });
   const page = who.page = await who.ctx.newPage();
   who.errors = [];
   page.on("pageerror", (e) => who.errors.push(e.message));
@@ -431,13 +434,14 @@ async function pictures(folder) {
   await page.screenshot({ path: `${folder}/gone.png` });
 }
 
-const browser = await chromium.launch({ executablePath: process.env.LCHAT_CHROMIUM || undefined });
+const browser = await engine.launch({ executablePath: (ENGINE === "chromium" && process.env.LCHAT_CHROMIUM) || undefined });
 let failed = 0;
 try {
   await until("the space", async () => (await fetch(SPACE + "/api/version")).ok);
   sql("INSERT INTO config(key,value) VALUES('setup_complete','1') ON CONFLICT(key) DO UPDATE SET value='1'"); // no conversation about setting up
   if (process.env.LCHAT_SHOTS) await pictures(process.env.LCHAT_SHOTS);
   else {
+    if (ENGINE !== "chromium") delete cases["a tapped banner"]; // no reaching into the service worker
     const waiting = Object.entries(cases).filter(([name]) => name.includes(process.env.ONLY || ""));
     const worker = async () => {
       for (let next; (next = waiting.shift());) {
