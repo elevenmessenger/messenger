@@ -112,6 +112,15 @@ type Runtime struct {
 	// there until the script ends or the entry expires — the fail-safe for a
 	// client that dies mid-flow. Frame goroutine only.
 	muted map[string]time.Time
+	flows map[string]int64 // the flow.state message behind each of those
+
+	// Catching up (catchup.go). SeenPath is the session path the ids of what's
+	// been dealt with are kept beside; empty keeps them in memory. Watches: the
+	// handler acts on messages that aren't addressed to the bot too.
+	SeenPath string
+	Watches  bool
+	saved    map[string]int64 // what's on disk; nil when nothing ever was
+	resuming bool             // this process hasn't caught up yet
 
 	// charterRuns records when each charter last ran — the duplicate-tick
 	// guard for the connect-time catch-up arm (see charterTick). Frame
@@ -155,6 +164,7 @@ type ThreadCtx struct {
 	// (SenderUID gates later updates to their app; see appbuild.go).
 	Sender    string
 	SenderUID string
+	asOf      int64 // answering this one late: what came after it isn't history yet
 }
 
 // HistoryMsg is one decrypted message from the thread's recent history.
@@ -162,8 +172,9 @@ type HistoryMsg struct {
 	ID          int64
 	Name        string
 	Text        string
-	Mine        bool // authored by this bot (by payload name)
-	ActionCount int  // chips the message carried (history truthfulness — brain.go)
+	Mine        bool  // authored by this bot (by payload name)
+	ActionCount int   // chips the message carried (history truthfulness — brain.go)
+	Answers     int64 // the message this one of ours answered (catchup.go)
 }
 
 // History returns the thread's latest messages, oldest first, decrypted.
@@ -198,14 +209,18 @@ func (tc *ThreadCtx) History(limit int) ([]HistoryMsg, error) {
 			Name    string           `json:"name"`
 			Text    string           `json:"text"`
 			Actions []map[string]any `json:"actions"`
+			Answers int64            `json:"answers"`
 		}
 		if e2ee.DecryptJSON(tc.key, m.Blob, &p) != nil || p.Type != "" {
 			continue
 		}
 		out = append(out, HistoryMsg{
 			ID: m.ID, Name: p.Name, Text: p.Text,
-			Mine: p.Name == tc.rt.Session.Name, ActionCount: len(p.Actions),
+			Mine: p.Name == tc.rt.Session.Name, ActionCount: len(p.Actions), Answers: p.Answers,
 		})
+	}
+	if tc.asOf != 0 {
+		out = asOf(out, tc.asOf)
 	}
 	if len(out) > limit {
 		out = out[len(out)-limit:] // newest `limit` — oldest-first order kept
@@ -270,6 +285,8 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.cursors = map[string]int64{}
 	r.agents = map[string]bool{}
 	r.muted = map[string]time.Time{}
+	r.flows = map[string]int64{}
+	r.loadSeen()
 	r.charterRuns = map[string]time.Time{}
 	r.charterFails = map[string]int{}
 	r.charterHomes = map[string]charterHome{}
@@ -347,14 +364,6 @@ func (r *Runtime) connectOnce(ctx context.Context) error {
 	r.loadAgents()
 	r.loadThreads()
 	r.declareKind()
-	r.catchUp()
-	// The charter host reconciles member-bot alarms on every connect (and
-	// keeps reconciling on a slow tick — see Run) so a tick lost to a crash
-	// between delivery and re-arm heals itself.
-	if r.Charters {
-		r.charterReconcile(true)
-	}
-	r.logf("connected to %s", r.Base)
 
 	// Keepalive: the server closes idle sockets and ignores "ping" frames.
 	pingCtx, cancel := context.WithCancel(ctx)
@@ -371,6 +380,15 @@ func (r *Runtime) connectOnce(ctx context.Context) error {
 			}
 		}
 	}()
+
+	r.catchUp()
+	// The charter host reconciles member-bot alarms on every connect (and
+	// keeps reconciling on a slow tick — see Run) so a tick lost to a crash
+	// between delivery and re-arm heals itself.
+	if r.Charters {
+		r.charterReconcile(true)
+	}
+	r.logf("connected to %s", r.Base)
 
 	if r.Ready != nil {
 		r.Ready()
@@ -420,7 +438,7 @@ func (r *Runtime) onFrame(data []byte) {
 			r.cursors[f.ThreadID] = f.ID - 1
 		}
 	}
-	r.processMsg(f.ThreadID, f.ID, f.Blob)
+	r.processMsg(f.ThreadID, received{id: f.ID, at: time.Now()}, f.Blob)
 }
 
 // chatPayload is the decrypted message shape the runtime cares about. Typed
@@ -436,21 +454,21 @@ type chatPayload struct {
 // it's for us. Frames and catch-up pages are processed on one goroutine per
 // bot, so the cursor read+advance can't race — a message delivered twice (a
 // reconnect's catch-up overlapping a live frame) is dropped here instead of
-// answered twice.
-func (r *Runtime) processMsg(threadID string, id int64, blob string) {
+// answered twice. False means its answer couldn't be posted, so it's still owed.
+func (r *Runtime) processMsg(threadID string, m received, blob string) bool {
 	entry, ok := r.keys[threadID]
 	if !ok {
-		return
+		return true
 	}
-	if id != 0 {
-		if id <= r.cursors[threadID] {
-			return
+	if m.id != 0 {
+		if m.id <= r.cursors[threadID] {
+			return true
 		}
-		r.cursors[threadID] = id
+		r.cursors[threadID] = m.id
 	}
 	var p chatPayload
 	if e2ee.DecryptJSON(entry.key, blob, &p) != nil {
-		return // e.g. a message from before we held the key
+		return true // e.g. a message from before we held the key
 	}
 	// Typed payloads are protocol traffic, not chat lines — route them ahead of
 	// the chat-path drops. A scheduled bot.tick is authored by this bot by
@@ -459,45 +477,56 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 	// because handleTyped never produces chat: typed traffic is answered with
 	// typed traffic or not at all.
 	if p.Type != "" {
-		r.handleTyped(threadID, entry, p.Type, blob)
-		return
+		r.handleTyped(threadID, entry, m, p.Type, blob)
+		if p.Type == "bot.tick" {
+			r.saveSeen()
+		}
+		return true
 	}
 	if p.Name == r.Session.Name {
-		return // our own message, echoed back
+		return true // our own message, echoed back
 	}
 	if r.agents[p.Name] {
-		return // bots never talk to bots (see loadAgents)
+		return true // bots never talk to bots (see loadAgents)
 	}
 	if r.Handler == nil {
-		return
+		return true
 	}
 	// A scripted flow has the floor here (flow.state): the client is walking
 	// the member through a conversation AS this bot, and their typed answers
 	// are the script's, not the brain's. One voice at a time.
 	if exp, ok := r.muted[threadID]; ok {
-		if time.Now().Before(exp) {
-			return
+		if m.at.Before(exp) {
+			return true
 		}
 		delete(r.muted, threadID)
 	}
 	tc := &ThreadCtx{rt: r, ID: threadID, Kind: entry.kind, key: entry.key, Sender: p.Name, SenderUID: p.UID}
+	if m.late {
+		tc.asOf = m.id
+	}
+	triggered := r.triggered(tc, p.Text, p.UID)
 	rep, ok := r.Handler(tc, Incoming{
 		ThreadID:  threadID,
 		Kind:      entry.kind,
 		Sender:    p.Name,
 		Text:      p.Text,
-		Triggered: r.triggered(tc, p.Text, p.UID),
+		Triggered: triggered,
 	})
-	if !ok {
-		return
+	if ok && !r.answer(threadID, entry.key, m, rep) {
+		r.cursors[threadID] = m.id - 1
+		return false
 	}
-	r.postReply(threadID, entry.key, rep)
+	if ok || triggered {
+		r.saveSeen()
+	}
+	return true
 }
 
 // handleTyped routes one typed (non-chat) payload. Unknown types — mini-app
 // events, our own echoed connect.result — are silently ignored, exactly as
 // the old `p.Type != "" → return` chokepoint did.
-func (r *Runtime) handleTyped(threadID string, entry threadEntry, typ, blob string) {
+func (r *Runtime) handleTyped(threadID string, entry threadEntry, m received, typ, blob string) {
 	switch typ {
 	case "bot.tick":
 		// A charter alarm (chartersched.go). Only honoured from this bot's own
@@ -510,7 +539,7 @@ func (r *Runtime) handleTyped(threadID string, entry threadEntry, typ, blob stri
 		if e2ee.DecryptJSON(entry.key, blob, &tp) != nil {
 			return
 		}
-		r.charterTick(threadID, entry.key, &tp)
+		r.charterTick(threadID, entry.key, &tp, m)
 	case "connect.research":
 		// A tapped research chip: sealed read grants + one question
 		// (research.go). Validation + ack run here; the loop takes its own
@@ -546,7 +575,7 @@ func (r *Runtime) handleTyped(threadID string, entry threadEntry, typ, blob stri
 			return
 		}
 		if fs.Active {
-			r.muted[threadID] = time.Now().Add(15 * time.Minute)
+			r.muted[threadID], r.flows[threadID] = m.at.Add(flowFloor), m.id
 		} else {
 			delete(r.muted, threadID)
 		}
@@ -607,19 +636,28 @@ func (r *Runtime) setCharterHomes(entries []charterEntry) {
 // postReply encrypts and sends one chat reply payload — the same wire shape the
 // Node sidecar posts, so clients can't tell the implementations apart.
 func (r *Runtime) postReply(threadID string, key []byte, rep Reply) {
+	payload := r.replyPayload(rep)
+	if payload == nil {
+		return
+	}
+	if err := r.sendPayload(threadID, key, payload); err != nil {
+		r.logf("send reply: %v", err)
+	}
+}
+
+// replyPayload is nil when there's nothing to say.
+func (r *Runtime) replyPayload(rep Reply) map[string]any {
 	if rep.Text == "" && len(rep.Actions) > 0 {
 		rep.Text = "Tap to apply:"
 	}
 	if rep.Text == "" {
-		return
+		return nil
 	}
 	payload := map[string]any{"name": r.Session.Name, "text": rep.Text, "ts": time.Now().UnixMilli()}
 	if len(rep.Actions) > 0 {
 		payload["actions"] = rep.Actions
 	}
-	if err := r.sendPayload(threadID, key, payload); err != nil {
-		r.logf("send reply: %v", err)
-	}
+	return payload
 }
 
 // sendPayload encrypts an arbitrary payload under the thread key and sends it as
@@ -756,76 +794,6 @@ func (r *Runtime) loadAgents() {
 		}
 	}
 	r.agents = agents
-}
-
-// loadThreads caches the (unwrapped) key for any thread we don't hold yet. A
-// newly-seen thread's cursor starts at its latest message, so we never reply
-// to history — only to messages that arrive after we become aware of it.
-func (r *Runtime) loadThreads() {
-	var tl struct {
-		Threads []struct {
-			ID      string `json:"id"`
-			Kind    string `json:"kind"`
-			Wrapped string `json:"wrapped"`
-		} `json:"threads"`
-	}
-	if err := r.get("/api/threads", &tl); err != nil {
-		r.logf("loadThreads: %v", err)
-		return
-	}
-	for _, t := range tl.Threads {
-		if t.Wrapped == "" {
-			continue
-		}
-		if _, ok := r.keys[t.ID]; ok {
-			continue
-		}
-		keyB64, err := e2ee.UnwrapThreadKey(t.Wrapped, r.Session.UserPriv)
-		if err != nil {
-			r.logf("load thread %s: %v", t.ID, err)
-			continue
-		}
-		key, err := e2ee.ImportKey(keyB64)
-		if err != nil {
-			r.logf("load thread %s: %v", t.ID, err)
-			continue
-		}
-		r.keys[t.ID] = threadEntry{key: key, kind: t.Kind}
-		var ml struct {
-			Messages []struct {
-				ID int64 `json:"id"`
-			} `json:"messages"`
-		}
-		if err := r.get("/api/messages?thread="+url.QueryEscape(t.ID)+"&limit=1", &ml); err == nil {
-			for _, m := range ml.Messages {
-				if m.ID > r.cursors[t.ID] {
-					r.cursors[t.ID] = m.ID
-				}
-			}
-		}
-	}
-}
-
-// catchUp processes anything that arrived while disconnected, so a message
-// sent during a reconnect blip still gets a reply. Cursors start at each
-// thread's latest on first sight, so the initial connect backfills nothing.
-func (r *Runtime) catchUp() {
-	for threadID := range r.keys {
-		var ml struct {
-			Messages []struct {
-				ID   int64  `json:"id"`
-				Blob string `json:"blob"`
-			} `json:"messages"`
-		}
-		path := fmt.Sprintf("/api/messages?thread=%s&after=%d", url.QueryEscape(threadID), r.cursors[threadID])
-		if err := r.get(path, &ml); err != nil {
-			r.logf("catchUp %s: %v", threadID, err)
-			continue
-		}
-		for _, m := range ml.Messages {
-			r.processMsg(threadID, m.ID, m.Blob)
-		}
-	}
 }
 
 // declareKind self-reports what we are so the UI badges us honestly: "ai"
@@ -1095,7 +1063,7 @@ func (r *Runtime) postJSON(path string, body []byte, out any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
+		return &serverError{path, resp.StatusCode}
 	}
 	if out == nil {
 		return nil

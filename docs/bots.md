@@ -139,7 +139,8 @@ one encrypted post per thread, and self-declares kind `bot`; today it runs only
 under an explicit recipe's `changelog` rule (docs/bot-recipes.md). **And the live
 runtime**: `lchat bot run` (`internal/bot/runtime.go`) is the persona-agnostic
 core of `runtime.mjs` in Go — WebSocket with reconnect/backoff/keepalive,
-thread-key unwrap, cursor-gated idempotent delivery, catch-up after a blip,
+thread-key unwrap, cursor-gated idempotent delivery, catch-up after a blip or
+a restart (§ What a bot missed, below; the Node one only does the blip),
 never-reply-to-agents, DM-always / group-@mention triggers — with the brain
 behind a single `Handler` seam. Today that seam holds the **deterministic
 command floor** (`internal/bot/commands.go`, the Go twin of `commands.mjs`;
@@ -384,6 +385,30 @@ trigger→action recipe, and it's separate from Claude tool-use (the dev-bot lan
 > unified behaviour language. When the Go sidecar runtime is built
 > (§ Direction below), it should be recipe-shaped from day one — an engine
 > executing config — so declarative bots don't require a second rewrite.
+
+## What a bot missed
+
+A sidecar stops now and then: a deploy, a crash, a worker's time running out
+(`docs/carlos-deploy.md`). Whatever was said to its bots meanwhile is answered
+when it's back, once each (`internal/bot/catchup.go`).
+
+- The id of the last message dealt with in each thread is kept beside the
+  bot's session. Only ids are kept, never anything that was said. It's saved after
+  the answer is posted, so a stop while an answer is being written leaves the
+  message to be answered after the restart.
+- An answer carries the id of what it answers (`answers`, inside the encrypted
+  payload), so a stop between posting and saving doesn't answer it again.
+- Only what would have been answered anyway: a DM, an @mention, the owner in a
+  member bot's own chat. Only from the last 30 minutes, and only the newest 3
+  in a thread and 10 altogether. After a longer time away, the rest is let go.
+- A reply that failed because the model or its key did isn't tried again, so the
+  first good key doesn't set off answers to old questions.
+- A scheduled bot runs once if its alarm went off meanwhile, or if the stop cut
+  its run off.
+
+Not caught up on: work a page asked for and waits on (`connect.*`), which may
+have been done already, and an app or bot being built when the stop came, which
+has to be asked for again.
 
 ## Where bots earn their keep: groups, not DMs
 
