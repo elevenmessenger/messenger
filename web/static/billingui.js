@@ -15,7 +15,7 @@ export async function loadTiers() {
   try {
     rows = (await (await fetch(`/api/tiers?token=${encodeURIComponent(session.token)}`)).json()).tiers || [];
   } catch {
-    return; // offline — the next boot or WS prod retries
+    return false; // offline: comeback.js asks again, or a WS prod does
   }
   verbs.cacheTiersRaw(rows); // shell owns the boot-store cache
   await applyTiers(rows, true);
