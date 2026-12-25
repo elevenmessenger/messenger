@@ -30,6 +30,25 @@ test("every section of the panel belongs to a topic, and every topic has one", (
   assert.deepEqual(TOPICS.map((t) => t.id).filter((id) => !used.has(id)), []);
 });
 
+// One that's missing here could still fail inside the import, and in some
+// browsers that can't be put right without a reload (adminway.js).
+test("the page's parts are all the files the chats don't load first", () => {
+  const root = new URL("../web", import.meta.url).href;
+  const load = (path, into) => {
+    if (into.has(path)) return into;
+    into.add(path);
+    const src = readFileSync(new URL(root + path), "utf8");
+    for (const m of src.matchAll(/^(?:import|export)\b[^;"]*?(?:from\s*)?"([^"]+\.js)"/gm))
+      load(m[1].startsWith("/") ? m[1] : new URL(root + path + "/../" + m[1]).href.slice(root.length), into);
+    return into;
+  };
+  const chats = load("/static/shell.js", new Set());
+  assert.ok(chats.has("/static/adminway.js") && chats.size > 50, "found what the chats load");
+  const parts = [...load("/static/adminpage.js", new Set())].filter((path) => !chats.has(path)).map((path) => path.slice(8, -3));
+  const listed = JSON.parse(/PARTS = (\[[^\]]*\])/.exec(readFileSync(new URL("../web/static/adminway.js", import.meta.url), "utf8"))[1]);
+  assert.deepEqual([...listed].sort(), parts.sort());
+});
+
 test("the service worker's banners open topics that exist", () => {
   const sw = readFileSync(new URL("../web/static/sw.js", import.meta.url), "utf8");
   const asked = [...sw.matchAll(/admin: "([^"]+)"/g)].map((m) => m[1]);

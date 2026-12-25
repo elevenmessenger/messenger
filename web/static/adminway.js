@@ -71,6 +71,22 @@ export function startAdmin() {
   return follow();
 }
 
+// PARTS is everything the page is made of that the chats haven't loaded
+// already; test/admintopics.test.mjs works the list out again and compares.
+//
+// They're all fetched before the page is imported, because some browsers
+// (Chrome 151) remember an import that failed: "Try again" would fail without
+// asking the server until the whole page was reloaded, and a reload loses a
+// message that's being edited. A fetch that failed can be made again, and the
+// import then finds the files in the browser's cache.
+export const PARTS = ["adminpage", "adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "contribute-ui"];
+const fetchParts = () => Promise.all(PARTS.map(async (name) => {
+  const path = `/static/${name}.js`;
+  const r = await fetch(import.meta.resolve ? import.meta.resolve(path) : path);
+  if (!r.ok) throw new Error(path + ": " + r.status);
+  await r.arrayBuffer(); // all of it, or it isn't kept
+}));
+
 // follow makes the page match the address.
 async function follow() {
   const topic = topicIn(location.hash);
@@ -85,6 +101,7 @@ async function follow() {
     const mine = page;
     let made;
     try {
+      await fetchParts();
       const m = await import("/static/adminpage.js");
       if (page !== mine || !verbs.isAdmin()) return; // closed, or no longer an admin
       if (shown) return shown.show(topicIn(location.hash) || "");
