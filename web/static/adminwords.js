@@ -33,8 +33,12 @@ function daysAgo(ts, now) {
 // dayOf: "today", "yesterday", "Tuesday", then the date.
 export function dayOf(ts, now) {
   const n = daysAgo(ts, now), d = new Date(ts * 1000);
-  return n === 0 ? "today" : n === 1 ? "yesterday"
-    : d.toLocaleDateString([], n < 7 ? { weekday: "long" } : { day: "numeric", month: "long", ...(d.getFullYear() !== new Date(now).getFullYear() && { year: "numeric" }) });
+  return n === 0 ? "today" : n === 1 ? "yesterday" : n < 7 ? d.toLocaleDateString([], { weekday: "long" }) : dateOf(ts, now);
+}
+// dateOf has the year only when it isn't this one.
+export function dateOf(ts, now) {
+  const d = new Date(ts * 1000);
+  return d.toLocaleDateString([], { day: "numeric", month: "long", ...(d.getFullYear() !== new Date(now).getFullYear() && { year: "numeric" }) });
 }
 
 export function invitedAgo(ts, now = Date.now()) {

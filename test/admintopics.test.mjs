@@ -14,6 +14,7 @@ test("placeIn: null when it isn't Admin's address, or else a topic, and whose pa
   for (const { id } of TOPICS) assert.deepEqual(placeIn("#admin/" + id), on(id));
   assert.deepEqual(placeIn("#admin/people/u_1-aB"), on("people", "u_1-aB"));
   assert.deepEqual(placeIn("#admin/reports/r_1-aB"), on("reports", "r_1-aB"));
+  assert.deepEqual(placeIn("#admin/invites/asking"), on("invites", "asking"));
   assert.deepEqual(placeIn("#admin/reports/log"), on("reports", "log"));
   assert.deepEqual(placeIn("#admin/later"), on(""), "a topic this version hasn't got opens Overview");
 });

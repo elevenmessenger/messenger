@@ -1,6 +1,7 @@
 // 🤖 The Admin panel's join-link calls (docs/open-join-links.md), split out of
 // shell.js's admin bridge along its section seam. shell.js spreads the result
-// into setSetupBridge; adminpanel-joinlinks.js is the only caller.
+// into setSetupBridge; Admin's page (adminlinkspage.js) and its panel
+// (adminpanel-joinlinks.js) use it.
 //
 // Links are plain policy rows; their URL is built here because only a
 // member's device holds the branding key a sealed space's links must carry.
@@ -20,6 +21,7 @@ export function joinLinksBridge({ adminAuth, loadThreads, people }) {
       return null;
     }
   };
+  const madeID = async (r, id = "") => (r && r.ok ? (await r.json().catch(() => ({}))).id || id : "");
   return {
     // Everything the section paints: the live links, who came in through one
     // lately (named here, since names are sealed), whether
@@ -54,7 +56,8 @@ export function joinLinksBridge({ adminAuth, loadThreads, people }) {
       meet(uid);
       return openOrCreateDM(uid);
     },
-    createJoinLink: async (policy) => !!(await post("/api/admin/join-links", policy))?.ok,
+    // The new link's id, or nothing if it couldn't be made.
+    createJoinLink: async (policy) => madeID(await post("/api/admin/join-links", policy)),
     // Returns "" on success, or the server's refusal ("no_bot") / "error".
     updateJoinLink: async (id, patch) => {
       const r = await post(`/api/admin/join-links/${encodeURIComponent(id)}`, patch);
@@ -63,8 +66,9 @@ export function joinLinksBridge({ adminAuth, loadThreads, people }) {
       return "error";
     },
     // verb: "revoke" (the link stops working for good) or "rotate" (a fresh
-    // URL replaces it, same label and limits).
-    joinLinkAction: async (id, verb) => !!(await post(`/api/admin/join-links/${encodeURIComponent(id)}/${verb}`))?.ok,
+    // URL replaces it, same label and limits). The id it has now, or nothing
+    // if it couldn't be done.
+    joinLinkAction: async (id, verb) => madeID(await post(`/api/admin/join-links/${encodeURIComponent(id)}/${verb}`), id),
     joinRequests: async () => {
       try {
         const r = await fetch("/api/admin/join-requests", { headers: adminAuth() });
