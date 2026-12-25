@@ -11,22 +11,13 @@ import (
 // all lead to the same place in the space, so once that person is in, the rest
 // must stop working.
 
-// joinTime is how long a browser gets to register its key after claiming a
-// link. The two calls run back to back, so past this the join was cut short
-// and another link may start it again.
-const joinTime = 2 * time.Minute
-
 // addsDevice is true for a link that carries its owner's own key: it's for
 // someone who has already joined.
 func (ki KeyInvite) addsDevice() bool { return ki.ThreadID == "" && ki.Wrapped != "" }
 
-// spentSQL is whether someone is already in: they have a key, or a token that
-// has connected, is in a saved list, or is still within joinTime. A bot never
-// counts, because its operator makes its invite again when it loses its session.
-const spentSQL = `SELECT COALESCE(u.is_agent, 0) = 0 AND (COALESCE(u.public_key, '') <> ''
-	OR EXISTS (SELECT 1 FROM device_tokens d WHERE d.user_id = u.id
-		AND (d.last_seen > 0 OR d.saved = 1 OR d.created_at > ?)))
-	FROM users u WHERE u.id = ?`
+// spentSQL is whether someone is already in. A bot never counts, because its
+// operator makes its invite again when it loses its session.
+const spentSQL = "SELECT COALESCE(u.is_agent, 0) = 0 AND " + inSQL + " FROM users u WHERE u.id = ?"
 
 type rowQuerier interface {
 	QueryRow(query string, args ...any) *sql.Row
@@ -38,7 +29,7 @@ func spentInvite(q rowQuerier, ki KeyInvite) (bool, error) {
 		return false, nil
 	}
 	var spent bool
-	err := q.QueryRow(spentSQL, time.Now().Add(-joinTime).Unix(), ki.UserID).Scan(&spent)
+	err := q.QueryRow(spentSQL, joiningSince(), ki.UserID).Scan(&spent)
 	if err == sql.ErrNoRows {
 		return true, nil // a member used the other link and took their place
 	}
