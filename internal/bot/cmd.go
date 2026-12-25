@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 
+	"lchat/internal/buildinfo"
 	"lchat/internal/cli"
 	"lchat/internal/envvar"
 )
@@ -103,6 +104,9 @@ func runSidecar(args []string) {
 	if *base == "" {
 		cli.Die("bot run: set -base (or LCHAT_BASE) to your instance URL")
 	}
+	// 🤖 `ops carloku deploy` reads this to tell which release a bot is running:
+	// a sidecar has no address to ask (deploy/ops-carloku.sh, sidecar_build).
+	log.Printf("bot run: build %s", buildinfo.Version)
 	ids := identities(fs.Args(), os.Getenv, sc)
 	// A bad provider config drops to the deterministic floor rather than exiting:
 	// welcomes and commands keep working, and this line says why replies stopped.
