@@ -58,11 +58,12 @@ func joiningSince() int64 { return time.Now().Add(-joinTime).Unix() }
 // inSQL is true for someone, users u, who has ever come in: they have a key, or
 // a token that has connected, is in a saved list, or was made since ?
 // (joiningSince). One who has written anything is in, whatever else is missing:
-// taking them for an unused invite would delete it.
+// taking them for an unused invite would delete it. idx_messages_author keeps
+// that quick, as it's asked of everyone who hasn't joined.
 const inSQL = `(COALESCE(u.public_key, '') <> ''
 	OR EXISTS (SELECT 1 FROM device_tokens d WHERE d.user_id = u.id
-		AND (d.last_seen > 0 OR d.saved = 1 OR d.created_at > ?
-			OR EXISTS (SELECT 1 FROM messages m WHERE m.author_hash = u.id))))`
+		AND (d.last_seen > 0 OR d.saved = 1 OR d.created_at > ?))
+	OR EXISTS (SELECT 1 FROM messages m WHERE m.author_hash = u.id))`
 
 const joinedSQL = "SELECT " + inSQL + " FROM users u WHERE u.id = ?"
 

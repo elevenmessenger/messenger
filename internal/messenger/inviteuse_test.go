@@ -407,6 +407,18 @@ func TestResendingNeverReopensAJoin(t *testing.T) {
 	if code := r.resend("seven", kit); code != 409 || !r.person(kit).Joined {
 		t.Errorf("someone who has written: %d", code)
 	}
+	r.srv.db.sql.Exec("DELETE FROM device_tokens WHERE user_id = ?", kit)
+	if code := r.resend("ten", kit); code != 409 || !r.person(kit).Joined {
+		t.Errorf("someone who has written, with no token either: %d", code)
+	}
+	if code, _ := r.call("POST", "/api/admin/users/"+kit+"/remove", "admintok", `{"member":false}`); code != 409 {
+		t.Errorf("cancelling them as an invite: %d", code)
+	}
+	var plan string
+	r.srv.db.sql.QueryRow("EXPLAIN QUERY PLAN SELECT 1 FROM messages m WHERE m.author_hash = 'x'").Scan(new(int), new(int), new(int), &plan)
+	if !strings.Contains(plan, "idx_messages_author") {
+		t.Errorf("it reads every message to find out: %s", plan)
+	}
 }
 
 // The admin's link would open a chat they have no key to. The member who
