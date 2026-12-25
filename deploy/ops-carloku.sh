@@ -17,7 +17,7 @@
 # On CARLOS a channel is just a pointer and `edge` IS production — Eleven's
 # apps never get a pipeline (no `carlos pipeline init`), so there's no
 # promote ladder and no bake window: deploy = build, ship, point edge at it,
-# watch every route serve it. Boxes adopt a promoted release within minutes.
+# watch every route serve it, and every sidecar run it. Boxes adopt a promoted release within minutes.
 #
 # Why not plain `carlos deploy`: it ships ONE artifact, and Eleven runs on
 # both arm64 (the shared Carloku fleet) and amd64 (our own boxes, once they
@@ -108,6 +108,26 @@ running_build() {  # running_build <host> — the build the process itself repor
 # footer never matches.
 hosts() { carlos routes "${C[@]}" 2>/dev/null | awk 'NR>1 { for (i = 2; i <= NF; i++) if ($i == "instance" || $i == "forward") { print $1; break } }'; }
 
+# 🤖 sidecars: the app's processes nobody can dial, one per line (a bot per
+# space). It fails when the list can't be read, so that never looks like none.
+sidecars() {
+  local out
+  out="$(carlos sidecars ls "${C[@]}" 2>/dev/null)" || return 1
+  printf '%s\n' "$out" | awk 'NR>1 && NF {print $1}'
+}
+# sidecar_build <name>: the build it's running, once it's also connected to its
+# space. A sidecar has no address to ask and CARLOS doesn't list its version,
+# so its own log says: `lchat bot run` logs its build first (internal/bot/cmd.go).
+# Only what follows the last stop or restart counts, so a line from an earlier
+# run never does.
+sidecar_build() {
+  carlos sidecars logs "${C[@]}" "$1" 2>/dev/null | awk '
+    / \[platform\] .*(worker exited|sidecar restarted)/ { build = ""; up = 0 }
+    match($0, / bot run: build [^ ]+/) { build = substr($0, RSTART + 16, RLENGTH - 16); up = 0 }
+    / connected to https:/ { up = 1 }
+    END { if (up) print build }'
+}
+
 case "$cmd" in
 status)
   carlos channels "${C[@]}"
@@ -161,15 +181,18 @@ deploy)
   # for the request (on the OLD build if adoption hasn't landed yet — the
   # adopt pass restarts it). The first proving deploy adopted ~3 minutes
   # after promote on the shared fleet, so allow 10.
-  # No routes means nothing below would be checked, which must not read as
-  # success (it did, silently, once fleet routes turned "forward").
-  if [ -n "$NEW" ] && [ -z "$(hosts)" ]; then
+  # Nothing to check must not read as success (it did, silently, once fleet
+  # routes turned "forward"). An app without an address, like the bots, has
+  # sidecars instead, and each of those is checked too.
+  HOSTS="$(hosts)"
+  SIDECARS="$(sidecars)" || die "$APP has $VER on edge, but its sidecars couldn't be listed (carlos sidecars ls ${C[*]}), so nothing was checked running"
+  if [ -n "$NEW" ] && [ -z "$HOSTS$SIDECARS" ]; then
     echo "ops carloku: $APP has $VER on edge and no instance yet, so nothing was checked running"
     exit 0
   fi
-  [ -n "$(hosts)" ] || die "$APP: no instance routes found to watch (carlos routes ${C[*]}) — check by hand that it serves $VER"
+  [ -n "$HOSTS$SIDECARS" ] || die "$APP: no instance routes or sidecars found to watch (carlos routes ${C[*]}) — check by hand that it serves $VER"
   fail=0
-  for h in $(hosts); do
+  for h in $HOSTS; do
     printf 'ops carloku: %s ' "$h"
     deadline=$(( $(date +%s) + 600 ))
     until [ "$(running_build "$h")" = "$VER" ]; do
@@ -178,7 +201,16 @@ deploy)
     done
     echo "— live on $VER"
   done
-  [ "$fail" = 0 ] || exit 1
+  deadline=$(( $(date +%s) + ${CARLOKU_SIDECAR_WAIT:-600} ))
+  for s in $SIDECARS; do
+    printf 'ops carloku: %s ' "$s"
+    until now="$(sidecar_build "$s")"; [ "$now" = "$VER" ]; do
+      [ "$(date +%s)" -lt "$deadline" ] || { echo "— NOT running $VER (its log says ${now:-no build}): carlos sidecars logs ${C[*]} $s"; fail=1; continue 2; }
+      printf '.'; sleep "${CARLOKU_SIDECAR_POLL:-10}"
+    done
+    echo "— running $VER, connected to its space"
+  done
+  [ "$fail" = 0 ] || die "$APP isn't on $VER everywhere. Undo: carlos rollback ${C[*]} --no-prompt edge"
   echo "ops carloku: $APP is on $VER (edge). Undo: carlos rollback ${C[*]} --no-prompt edge"
   ;;
 
@@ -211,7 +243,7 @@ bots)
   if ! carlos channels "${B[@]}" >/dev/null 2>&1; then
     carlos apps create --account "$ACCOUNT" --app "$BOTS_APP" ${PLACE:+--place "$PLACE"}
   fi
-  "$here/ops-carloku.sh" deploy "$BOTS_APP" --label "bots for $APP"
+  "$here/ops-carloku.sh" deploy "$BOTS_APP" --no-instance-yet --label "bots for $APP"
   carlos sidecars enable -account "$ACCOUNT" -app "$BOTS_APP" -args "bot run" -no-hibernate -channel edge
 
   # 2. Its config: the space domain (plain), the model key and this space's

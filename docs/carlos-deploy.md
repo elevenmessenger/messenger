@@ -244,6 +244,13 @@ next adoption pass — measured at roughly 15 seconds from `promote` to the new
 `build` in `/api/version`, not the hourly worst case.
 `carlos rollback -app eleven <channel> <older-version>` points a channel back.
 
+🤖 **Apps without a web address (2026-12-25).** The bots app has no routes, only
+a sidecar per space, so there's nothing to ask for a version. `lchat bot run`
+logs its build when it starts, and `ops carloku deploy` reads each sidecar's log
+until every one is running the new release and has connected to its space. It
+fails, naming them, if any hasn't within 10 minutes. The check is new to the
+release it ships: a bot running an older one never logs a build.
+
 🤖 **Edge copies of `/s/` (2026-12-07).** `./deploy/ops carloku deploy` ships
 each space release with `--assets /s/` (home's with `--assets /v/`), so the
 edges keep copies of the immutable versioned modules. Without them, a cold
