@@ -2014,7 +2014,7 @@ type BotConfig struct {
 	Listen       string `json:"listen"`  // ''/'mention' = @mention only, 'name' = also bare name
 	Welcome      string `json:"welcome"` // admin-tweakable welcome DM (the guide uses it); "" = shipped default
 	// The instance-wide AI gate, not a bot_configs column — getBotConfig fills
-	// it from config so the sidecar learns a flip on its next (re)connect.
+	// it from config, and a flip has the sidecar read it again (botconfig.go).
 	AIEnabled bool `json:"ai_enabled"`
 }
 

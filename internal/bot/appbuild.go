@@ -718,7 +718,8 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 // generateApp is the dedicated build call (+ regenerate-on-validation-failure
 // loop). Returns the validated source and its event types.
 func (r *Runtime) generateApp(req appBuildReq, prevSource string) (string, []string, error) {
-	if r.ai == nil || r.appGuide == "" || r.budgetExhausted() {
+	ai := r.ai // it's nil once an admin turns AI off, which can be while this runs
+	if ai == nil || r.appGuide == "" || r.budgetExhausted() {
 		return "", nil, fmt.Errorf("app building isn't available right now.")
 	}
 	system := []anthBlock{
@@ -741,7 +742,7 @@ func (r *Runtime) generateApp(req appBuildReq, prevSource string) (string, []str
 		// Stream this one: it's the long call (large max_tokens + thinking) that a
 		// non-streamed request lets sit idle until an intermediary cuts it
 		// ("unexpected EOF"). Streaming keeps bytes flowing so it completes.
-		resp, err := r.ai.createStream(anthRequest{
+		resp, err := ai.createStream(anthRequest{
 			Model:     r.model,
 			MaxTokens: appBuildMaxTokens,
 			System:    system,
