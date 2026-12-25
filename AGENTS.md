@@ -371,6 +371,10 @@ Frontend module layout:
 - 🤖 `turnedaway.js` — a space that no longer accepts this browser: how we know
   (only its own "not a member"), and the line that says so. Browser suite:
   `test/turned-away.browser.mjs`. `closedbar.js` puts it in the composer's place.
+- 🤖 `comeback.js` — loading again after a dropped connection (the page, the open
+  chat, or a part that's missing), and the check for a newer version. The waiting
+  is inline in `web/pages/index.html`, for when no script arrived. Browser suite:
+  `test/dropped.browser.mjs`.
 - 🤖 `deeplinks.js` — what the address or a tapped notification asked for (a chat,
   a link to a message, a release note), and going there.
 - 🤖 `adminnotes.js` — release notes posted into Admin's Chat view: which, and only

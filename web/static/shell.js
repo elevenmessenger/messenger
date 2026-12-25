@@ -164,6 +164,7 @@ import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, ma
 import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
 import { initialThreadId, openInitialMessageLink, openInitialNotes, forgetTap, listenForTaps } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
+import { checkForUpdate, hasUnsentDraft, openLater, startAgain, started, orLater, fetchMissing } from "/static/comeback.js"; // after a dropped connection, or for a newer version
 import { openAdmin, closeAdmin, startAdmin, adminFrame, adminRoleChecked, readingReports, stillWaiting } from "/static/adminway.js"; // Admin: the page, and the frames only admins get
 import { wireMediaView, openMediaView, closeMediaView, mediaInvalidate, mediaModerationChanged } from "/static/mediaview.js"; // Media/Links/Docs overlay
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
@@ -216,7 +217,7 @@ import {
   runBackfill as storeRunBackfill,
 } from "/static/store.js";
 import { draftIsEmpty, sealDraft, openDraft } from "/static/drafts.js";
-import { anyComposerHasText, formatAsYouTypePref, setFormatAsYouType, classicComposerPref, setClassicComposer } from "/static/composer.js";
+import { formatAsYouTypePref, setFormatAsYouType, classicComposerPref, setClassicComposer } from "/static/composer.js";
 
 // Populate the behaviour seam: the core verbs extracted modules call through
 // (function declarations hoist, so these references are valid here).
@@ -1038,6 +1039,7 @@ async function loadCustomApps() {
     await Promise.race([load, new Promise((res) => setTimeout(res, CUSTOM_APPS_TIMEOUT_MS))]);
   } catch (e) {
     console.error("custom apps skipped:", e);
+    return false;
   }
 }
 
@@ -1113,7 +1115,7 @@ async function loadMemberAppsNow() {
         return l === "Someone" ? "" : l;
       },
     });
-    await Promise.race([load, new Promise((res) => setTimeout(res, CUSTOM_APPS_TIMEOUT_MS))]);
+    return await Promise.race([load, new Promise((res) => setTimeout(res, CUSTOM_APPS_TIMEOUT_MS))]);
   } catch (e) {
     console.error("member apps skipped:", e);
   }
@@ -1160,6 +1162,7 @@ async function loadSpaceThread() {
     renderSpaceAppPane(); // a reconnect while the space home is open repaints it
   } catch (e) {
     console.error("space thread skipped:", e);
+    return false;
   }
 }
 
@@ -1308,7 +1311,7 @@ async function boot() {
     const painted = await hydrateFromCache();
     if (!painted) startBootScene();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    await loadCustomApps();
+    await orLater(loadCustomApps);
     await ensurePubkey();
     // Role + first-run state, fetched in parallel with the heavy loads:
     // maybeStartSetup awaits it at the end, and on first run the loading cover
@@ -1344,7 +1347,7 @@ async function boot() {
     await Promise.all([setupInstanceKey(), loadThreads(), Promise.race([nickLoad, new Promise((res) => setTimeout(res, 3000))])]);
     await loadDonations().catch(() => {});
     await bootstrapBranding(); // sealed instances: open the branding blob (needs the instance key for first-time B)
-    await loadTiers(); // before the re-fold: gated groups unwrap via tier keys
+    await orLater(loadTiers); // before the re-fold: gated groups unwrap via tier keys
     // The loads race: when the thread list landed first, any open group (key
     // under the instance key or a tier key) was skipped — fold it in now.
     if (threads.some((t) => t.open_key && !threadKeys[t.id])) await loadThreads();
@@ -1352,11 +1355,11 @@ async function boot() {
     // register now (a late-arriving key retries from onInstanceKeyReady).
     // Before renderApp + connectWS on purpose: their threads and live events
     // need the proxies in the registry.
-    await loadMemberAppsNow();
+    await orLater(loadMemberAppsNow);
     // The space thread (space-wide apps) unwraps via the instance key too —
     // after the member apps, so their proxies exist before their space state
     // folds. Before connectWS, so live space events find the key in place.
-    await loadSpaceThread();
+    await orLater(loadSpaceThread);
     // Names are encrypted under the instance key, which is only ready now — decrypt
     // the roster and publish our own (new joiner, or migrating an old plaintext name).
     await decryptRosterLabels();
@@ -1405,6 +1408,12 @@ async function boot() {
     await openInitialMessageLink();
     await openInitialNotes();
     await startAdmin();
+    started();
+    fetchMissing(async () => {
+      if (threads.some((t) => t.open_key && !threadKeys[t.id])) await loadThreads();
+      renderThreadList();
+      renderActiveSurfaces();
+    });
   } catch (e) {
     console.error(e);
     // A failed network boot over a successful cached paint is the OFFLINE case
@@ -1412,7 +1421,8 @@ async function boot() {
     if (!cachePainted) {
       app.innerHTML =
         `<div class="center"><div class="card"><h1>Something went wrong</h1>` +
-        `<p>Couldn't load your chats. Try reloading.</p></div></div>`;
+        `<p>Your chats couldn’t be loaded. They’ll open here once your space can be reached. If they don’t, try reloading.</p></div></div>`;
+      startAgain();
     }
   } finally {
     hideLoading();
@@ -2520,9 +2530,6 @@ function syncThreadKeysToSW() {
   idbSet("muted", { threads: mutedThreads, people: [...mutedPeople] }).catch(() => {});
 }
 
-// The frontend build this page loaded with (server-injected into the HTML).
-const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || "";
-
 // Whether ordinary members may invite people (server-injected admin setting). Gates
 // the invite UI only; the server enforces it regardless. Kept live by
 // "user_invites_changed" below (issue #346) — an admin flipping the toggle
@@ -2552,34 +2559,6 @@ function inviteAllowed() {
 function isAdmin() {
   const me = roster.find((e) => e.user_id === myUserId);
   return !!(me && me.role === "admin");
-}
-
-// True when a composer holds unsent text — reload paths check this so picking up
-// an update never eats someone's draft. Covers every mounted chat-app composer
-// (Split view shows two).
-function hasUnsentDraft() {
-  // The chat composer(s) live behind the composer.js facade — Split view can
-  // mount two, and the rich backend isn't a textarea. Same semantics as the
-  // old DOM query: only MOUNTED composers block (parked panes never did).
-  return anyComposerHasText();
-}
-
-// On returning to the app, ask the server for the current build hash; if it shipped
-// a newer frontend, reload to pick it up — unless that would clobber an unsent draft.
-let updateChecking = false;
-async function checkForUpdate() {
-  if (!APP_VERSION || updateChecking) return;
-  updateChecking = true;
-  try {
-    const r = await fetch("/api/version", { cache: "no-store" });
-    if (r.ok) {
-      const v = (await r.json()).version;
-      if (v && v !== APP_VERSION && !hasUnsentDraft()) location.reload();
-    }
-  } catch {
-  } finally {
-    updateChecking = false;
-  }
 }
 
 // Heartbeat so push is suppressed while the app is open: write a timestamp the SW
@@ -7395,6 +7374,8 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     if (span) span.phase("render");
   } catch (e) {
     console.error("open app-thread", e);
+    // Nothing is drawn, so it opens as soon as it can, if it's still the one wanted.
+    openLater(gen, () => gen === openSeq && openAppThreadView(id, gen, appName, ownerApp));
   }
   return "network";
 }

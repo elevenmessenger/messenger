@@ -59,6 +59,51 @@
     } catch (e) {} /* storage denied etc.: route() decides after boot */
   })();
 </script>
+<!-- 🤖 When the connection drops while the page is loading. It's here and not in a
+     module because the modules may be what didn't arrive. __reachable resolves
+     once the space answers. __startAgain waits for that and loads the page
+     again: only for a page with nothing on it yet, and five times at most, so a
+     fault that isn't the connection doesn't go round for ever. comeback.js uses
+     both. The iPhone and Mac apps load their pages again themselves. -->
+<script nonce="__CSP_NONCE__">
+  (function () {
+    if (window.__lchatEmbed) return;
+    var waiting = null; /* one question, however many are waiting on it */
+    window.__reachable = function () {
+      return (waiting = waiting || new Promise(function (done) {
+        var timer, wait = 1000, asking = false;
+        function ask() {
+          if (asking) return;
+          asking = true;
+          clearTimeout(timer);
+          fetch("/api/version", { cache: "no-store", signal: AbortSignal.timeout(8000) })
+            .then(function (r) { if (!r.ok) throw r.status; })
+            .then(function () { removeEventListener("online", ask); waiting = null; done(); }, function () {
+              asking = false;
+              timer = setTimeout(ask, wait);
+              wait = Math.min(wait * 2, 15000);
+            });
+        }
+        addEventListener("online", ask);
+        ask();
+      }));
+    };
+    var going = false;
+    window.__startAgain = function () {
+      if (going) return;
+      going = true;
+      try {
+        var n = Number(sessionStorage.getItem("lchat_started_again")) || 0;
+        if (n >= 5) return;
+        sessionStorage.setItem("lchat_started_again", n + 1);
+      } catch (e) { return; } /* nowhere to count */
+      setTimeout(function () { window.__reachable().then(function () { location.reload(); }); }, n * 2000);
+    };
+    addEventListener("error", function (e) {
+      if (e.target && e.target.tagName === "SCRIPT" && e.target.type === "module") window.__startAgain();
+    }, true);
+  })();
+</script>
 <link rel="stylesheet" href="/static/style.css" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" href="/static/icon-192.png" />
