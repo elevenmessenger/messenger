@@ -16,13 +16,12 @@ import { h } from "/static/dom.js";
 import { ICON_CHEVRON_LEFT } from "/static/icons.js";
 import { session, roster, myUserId, threadApp, threadKeys, activeId, unread, ws } from "/static/shellstate.js";
 import { verbs } from "/static/shellverbs.js";
-import { GONE, topicIn } from "/static/admintopics.js";
+import { GONE, LOAD, placeIn } from "/static/admintopics.js";
 
 const CHATS = "Back to chats";
-const LOAD = "This page couldn’t be loaded. Check your connection and try again.";
 
 let page = null; // the page, while it's open
-let shown = null; // what adminpage.js drew in it: { show(topic), refresh() }
+let shown = null; // what adminpage.js drew in it: { show(place), topic(), refresh(), people(), seen() }
 let told = ""; // the one line it shows instead: GONE or LOAD
 let behind = []; // what it covers, out of reach of the keyboard and screen readers
 let before = null; // what had the focus
@@ -50,16 +49,18 @@ export function backToChats() {
 }
 
 // openAdmin: every way in goes through here.
-export async function openAdmin(topic = "") {
+// instead: in place of the address it's leaving, when there's nothing to go
+// back to (someone who has just been removed).
+export async function openAdmin(topic = "", instead) {
   if (window.__lchatEmbed) return openAppThread("admin");
   const to = "#admin" + (topic ? "/" + topic : "");
-  if (location.hash !== to) history.pushState(null, "", to);
+  if (location.hash !== to) history[instead ? "replaceState" : "pushState"](null, "", to);
   await follow();
 }
 
 export function closeAdmin() {
   if (!page) return;
-  if (topicIn(location.hash) !== null) history.pushState(null, "", location.pathname + location.search);
+  if (placeIn(location.hash)) history.pushState(null, "", location.pathname + location.search);
   takeDown();
 }
 
@@ -68,13 +69,13 @@ export function closeAdmin() {
 export function startAdmin() {
   if (window.__lchatEmbed) return;
   window.addEventListener("popstate", follow);
+  document.addEventListener("visibilitychange", () => shown && shown.seen());
   return follow();
 }
 
 // follow makes the page match the address.
 async function follow() {
-  const topic = topicIn(location.hash);
-  if (topic === null) return takeDown();
+  if (!placeIn(location.hash)) return takeDown();
   if (!verbs.isAdmin()) {
     if (page) return say(GONE);
     // Someone who isn't an admin here has nothing to open.
@@ -87,7 +88,7 @@ async function follow() {
     try {
       const m = await import("/static/adminpage.js");
       if (page !== mine || !verbs.isAdmin()) return; // closed, or no longer an admin
-      if (shown) return shown.show(topicIn(location.hash) || "");
+      if (shown) return shown.show(placeIn(location.hash) || { topic: "" });
       page.replaceChildren();
       made = m.mount(page);
     } catch (e) {
@@ -98,7 +99,7 @@ async function follow() {
     shown = made;
     told = "";
   }
-  shown.show(topicIn(location.hash) || "");
+  shown.show(placeIn(location.hash) || { topic: "" });
 }
 
 function putUp() {
@@ -143,7 +144,42 @@ export function adminRoleChecked() {
   const admin = me.role === "admin";
   if (page && admin === (told === GONE)) admin ? follow() : say(GONE);
   const panel = document.querySelector("#thread-view .admin-root");
+  if (shown) shown.people(); // someone may have joined, left, or become an admin
   if (panel && threadApp[activeId] === "admin" && !!panel.querySelector(".admin-gone") === admin) verbs.renderActiveSurfaces();
+}
+
+// The dot on Admin's chat, for what an admin hasn't looked at. waiting is what
+// lit it; a dot from before this page was loaded is for a report, the only one
+// that leaves a line there (apps/admin.js).
+const waiting = new Set();
+// stillWaiting: a request to join leaves no line, so reading the list of chats
+// again mustn't put its dot out.
+export const stillWaiting = (id) => waiting.size > 0 && !!unread[id] && id === adminThread();
+function light(topic) {
+  const id = adminThread();
+  if (!id || id === activeId || looking(topic)) return;
+  if (!unread[id]) waiting.clear(); // read since, here or on another device
+  else if (!waiting.size) waiting.add("reports");
+  waiting.add(topic);
+  unread[id] = true;
+  verbs.renderThreadList();
+}
+
+// looking: this topic is on screen, in a window someone can see.
+const looking = (topic) => !!shown && shown.topic() === topic && document.visibilityState === "visible";
+// readingReports: a line in Admin's chat about a report is read already when
+// Reports is on screen, unless someone asking to join is still to be seen.
+export const readingReports = (id) => id === adminThread() && looking("reports") && !waiting.has("invites");
+
+// topicRead: adminpage.js has drawn this topic, so what's in it has been seen.
+export function topicRead(topic) {
+  const id = adminThread();
+  if (!looking(topic) || !id || !unread[id]) return;
+  if (!waiting.size) waiting.add("reports");
+  if (!waiting.delete(topic) || waiting.size) return;
+  unread[id] = false;
+  verbs.markThreadRead(id); // and on their other devices
+  verbs.renderThreadList();
 }
 
 function adminThread() {
@@ -172,11 +208,7 @@ export function adminFrame(msg) {
     // either frame repaints an open queue.
     if (!verbs.isAdmin()) return true;
     if (msg.type === "join_requested") {
-      const id = adminThread();
-      if (id && id !== activeId) {
-        unread[id] = true;
-        verbs.renderThreadList();
-      }
+      light("invites");
       banner("Someone asked to join", "Their request is waiting in the Admin app.", "invites");
     }
     repaint();
@@ -194,10 +226,7 @@ export function adminFrame(msg) {
   // light your own dot — and one visible session writes the durable line into
   // the Admin stream. Fully closed apps are covered by the plaintext push.
   const id = adminThread();
-  if (id) {
-    unread[id] = true;
-    verbs.renderThreadList();
-  }
+  light("reports");
   const n = Number(msg.n) || 1;
   banner("New report", n > 1 ? `${n} reports are waiting for review.` : "A report is waiting for review.", "reports");
   // Two visible devices of the same admin could both write the line — a rare,

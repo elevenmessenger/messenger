@@ -2,8 +2,10 @@ package messenger
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 🤖 A member who signed out everywhere has no device tokens, which is also
@@ -259,5 +261,83 @@ func TestOnlyTheSavedListsTokenLeft(t *testing.T) {
 	}
 	if u := look(); !u.Joined || u.JoinedAt == nil || u.Devices != 0 {
 		t.Errorf("idle: joined = %v, at %v, with %d devices", u.Joined, u.JoinedAt, u.Devices)
+	}
+}
+
+// 🤖 Admin's People page lists everyone, including members the admin shares no
+// chat with, whose names are still sealed when they leave the server.
+func TestListUsersForThePeoplePage(t *testing.T) {
+	ts, srv := newTestServer(t)
+	admin, uidAdm, _ := joinedMember(t, srv, "Root")
+	if err := srv.db.setUserRole(uidAdm, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	_, uid, _ := joinedMember(t, srv, "Finn")
+	waiting, err := srv.db.createUser("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const day = 86400
+	now := time.Now().Unix()
+	for _, q := range []string{
+		"UPDATE users SET label = '', label_blob = 'sealed-name', avatar_blob = 'photo', invited_by = '" + uidAdm + "', joined_via = 'l1' WHERE id = '" + uid + "'",
+		"INSERT INTO join_links(id, label, created_by, created_at) VALUES('l1', 'Newsletter', '', 1)",
+		// They joined a month ago, and signed in on a new device today.
+		"UPDATE event_journal SET ts = " + strconv.FormatInt(now-30*day, 10) + " WHERE kind = 'join' AND thread_id = '" + uid + "'",
+	} {
+		if _, err := srv.db.sql.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if _, err := srv.db.createReport(uidAdm, uid, "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, out := modAdminGet(t, ts.URL+"/api/admin/users", admin)
+	if code != 200 {
+		t.Fatalf("list: %d", code)
+	}
+	row := func(id string) map[string]any {
+		for _, u := range out["users"].([]any) {
+			if u := u.(map[string]any); u["id"] == id {
+				return u
+			}
+		}
+		t.Fatalf("%s isn't listed", id)
+		return nil
+	}
+	finn := row(uid)
+	for k, want := range map[string]any{
+		"label": "", "label_blob": "sealed-name", "avatar": "photo", "public_key": "pub-Finn",
+		"invited_by": uidAdm, "joined_via": "Newsletter", "named_in": 2.0, "joined": true, "joined_at": float64(now - 30*day),
+	} {
+		if finn[k] != want {
+			t.Errorf("%s = %v, want %v", k, finn[k], want)
+		}
+	}
+	w := row(waiting)
+	if w["joined"] != false || w["joined_at"] != nil || w["named_in"] != nil {
+		t.Errorf("waiting: %v", w)
+	}
+
+	// From before joins were journalled: the day they were added, not today.
+	if _, err := srv.db.sql.Exec("DELETE FROM event_journal WHERE kind = 'join'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.db.sql.Exec("UPDATE users SET created_at = 1000 WHERE id = ?", uid); err != nil {
+		t.Fatal(err)
+	}
+	users, err := srv.db.listUsers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at := findUser(t, users, uid).JoinedAt; at == nil || *at != 1000 {
+		t.Errorf("older member joined at %v, want 1000", at)
+	}
+	var plan string
+	if err := srv.db.sql.QueryRow("EXPLAIN QUERY PLAN SELECT MIN(j.ts) FROM event_journal j WHERE j.kind = 'join' AND j.thread_id = 'x'").Scan(new(int), new(int), new(int), &plan); err != nil || !strings.Contains(plan, "idx_journal_joins") {
+		t.Errorf("reads the whole journal: %q %v", plan, err)
 	}
 }

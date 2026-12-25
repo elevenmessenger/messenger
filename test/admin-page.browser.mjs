@@ -13,89 +13,8 @@
 // words in their name; LCHAT_SHOTS=<an existing folder> keeps pictures of the
 // page instead of running the cases.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import * as C from "../web/static/crypto.js";
 import { TOPICS, GONE } from "../web/static/admintopics.js";
-import { startSpace } from "./testservers.mjs";
-
-const [bin] = process.argv.slice(2);
-if (!bin) { console.error("usage: node test/admin-page.browser.mjs <lchat binary>"); process.exit(2); }
-const ENGINE = process.env.LCHAT_BROWSER || "chromium";
-const { [ENGINE]: engine } = await import(process.env.LCHAT_PLAYWRIGHT || "playwright").catch(() => {
-  throw new Error("Playwright not found: point LCHAT_PLAYWRIGHT at its index.mjs");
-});
-const ADMIN = "admin-page-test", space = await startSpace(bin, { admin: ADMIN }), SPACE = space.url;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, read, ok = Boolean) {
-  let last;
-  for (let t = 0; t < 100; t++) {
-    try { if (ok(last = await read())) return last; } catch (e) { last = e.message; }
-    await sleep(100);
-  }
-  assert.fail(what + ": " + JSON.stringify(last));
-}
-const post = async (p, body, bearer) => {
-  const r = await fetch(SPACE + p, { method: "POST", headers: { "Content-Type": "application/json", ...(bearer && { Authorization: "Bearer " + bearer }) }, body: JSON.stringify(body) });
-  return r.json();
-};
-const sql = (q) => execFileSync("sqlite3", [space.dir + "/space.db", ".timeout 5000", q]);
-
-// member: someone in the space, with one ordinary chat, on their own in it or
-// with somebody they know.
-async function member({ role = "admin", knows } = {}) {
-  const T = C.randomSecret(), inv = await C.deriveInvite(T);
-  await post("/api/admin/key-invites", { id: inv.id, wrapped: "", claim_hash: inv.claimHash }, ADMIN);
-  const { token } = await post(`/api/key-invite/${inv.id}/claim`, { claim_secret: inv.claimSecret });
-  const kp = await C.generateUserKeypair();
-  await post("/api/pubkey", { token, public_key: kp.publicKey });
-  const { user_id } = await (await fetch(SPACE + "/api/me?token=" + token)).json();
-  sql(`UPDATE users SET role='${role}' WHERE id='${user_id}'`);
-  const gk = await C.generateKey();
-  const { thread_id } = await post("/api/threads", { token, kind: "group", name_blob: await C.encrypt(gk.key, { name: "Rota" }), members: await Promise.all([{ id: user_id, kp }, ...(knows || [])].map(async (m) => ({ user_id: m.id, wrapped: await C.wrapThreadKey(gk.b64, m.kp.publicKey) }))) });
-  return { token, kp, id: user_id, thread: thread_id };
-}
-// person: a member in a browser, with Rota open. browse: the same for someone
-// who is already a member.
-const person = async ({ role, knows, ...opts } = {}) => browse(await member({ role, knows }), opts);
-async function browse(member, { at = "", name = "Sam", size = { width: 1200, height: 800 }, ...opts } = {}) {
-  const who = { ...member };
-  who.ctx = await browser.newContext({ viewport: size, ...(ENGINE === "chromium" && { permissions: ["notifications"] }), ...opts });
-  const page = who.page = await who.ctx.newPage();
-  who.errors = [];
-  page.on("pageerror", (e) => who.errors.push(e.message));
-  await page.goto(SPACE + "/api/version");
-  await page.evaluate(([s, t]) => { localStorage.setItem("lchat_session", JSON.stringify(s)); localStorage.setItem("lchat_active", t); },
-    [{ token: who.token, userPub: who.kp.publicKey, userPriv: who.kp.privateKey, name }, who.thread]);
-  who.load = async (hash = "") => {
-    await page.goto("about:blank");
-    await page.goto(SPACE + "/" + hash);
-    await until("connected", () => page.evaluate(async () => (await import("/static/shellstate.js")).ws?.readyState), (s) => s === 1);
-    await until("the chat", () => page.locator(".chatapp-feed").count());
-  };
-  await who.load(at);
-  return who;
-}
-// report: a member's report about somebody, sealed to this admin.
-async function report(admin, words, { from, about } = {}) {
-  from ||= await member({ role: "member" });
-  about ||= await member({ role: "member" });
-  const content = { v: 1, category: "spam", text: words, reported: { uid: about.id, name: "Finn" }, threadName: "" };
-  await post("/api/reports", { token: from.token, reported_id: about.id, thread_id: "", blobs: [{ admin_id: admin.id, blob: await C.sealForPub(admin.kp.publicKey, content) }] });
-}
-
-const title = (page) => page.evaluate(() => [...document.querySelectorAll(".adminpage h1")].filter((x) => x.offsetParent).map((x) => x.textContent).at(-1) || null);
-const hash = (page) => page.evaluate(() => location.hash);
-const focused = (page) => page.evaluate(() => document.activeElement && document.activeElement.textContent.trim());
-const at = async (page, want) => { await until("on " + want, () => title(page), (t) => t === want); };
-const closed = (page) => until("Admin closed", () => page.locator(".adminpage").count(), (n) => n === 0);
-const link = (page, name) => page.locator(".adminpage-side a", { hasText: name });
-const ask = async (page, words) => {
-  await page.locator(".composer .composer-input").click();
-  await page.keyboard.type(words);
-  await page.keyboard.press("Enter"); // takes the suggestion
-  await page.keyboard.press("Enter");
-};
-const palette = (page, id) => page.evaluate((id) => window.lchatPaletteRun("action", id), id);
+import { ADMIN, ENGINE, SPACE, ask, at, browse, closed, focused, hash, link, member, name, palette, person, post, report, run, sleep, sql, until } from "./adminbrowser.mjs";
 
 // tap: what the service worker does with a push, then with a tap on it. A
 // browser only lets a worker bring a page forward for a real tap, so that one
@@ -128,18 +47,18 @@ const cases = {
   "every way in": async () => {
     const { page, errors } = await person();
     await ask(page, "/admin");
-    await at(page, "Invites and links");
+    await at(page, "Overview");
     assert.equal(await hash(page), "#admin");
     await page.locator(".adminpage button", { hasText: "Back to chats" }).click();
     await closed(page);
     assert.equal(await hash(page), "");
     await palette(page, "admin");
-    await at(page, "Invites and links");
+    await at(page, "Overview");
     await page.locator(".adminpage button", { hasText: "Back to chats" }).click();
     await closed(page);
     await page.locator("#new-chat").click();
     await page.locator(".list-row", { hasText: /^\W*Admin$/ }).click();
-    await at(page, "Invites and links");
+    await at(page, "Overview");
     assert.equal(await page.locator(".overlay").count(), 0);
     await until("Admin's chat, for its dot", () => page.locator("#thread-list").getByText("Admin", { exact: true }).count());
     assert.deepEqual(errors, []);
@@ -147,7 +66,7 @@ const cases = {
   "/admin in the address bar": async () => {
     const { page } = await person();
     await page.goto(SPACE + "/admin");
-    await at(page, "Invites and links");
+    await at(page, "Overview");
     await page.goto(SPACE + "/admin#token=" + ADMIN);
     await until("the old page", () => page.locator("#console").isVisible());
     const other = await person({ role: "member" });
@@ -161,7 +80,7 @@ const cases = {
     await sleep(1200);
     const panel = await inside(page, "#interface-pane .admin-root");
     await palette(page, "admin");
-    await at(page, "Invites and links");
+    await at(page, "Overview");
     await sleep(1200);
     assert.deepEqual(await inside(page, ".adminpage .admin-root"), panel);
     const seen = [];
@@ -206,10 +125,10 @@ const cases = {
     await page.goBack();
     await at(page, "Server");
     await load("#admin/not-a-topic");
-    await at(page, "Invites and links");
+    await at(page, "Overview");
     await load("");
     await palette(page, "admin");
-    await at(page, "Invites and links");
+    await at(page, "Overview");
     await page.goBack();
     await closed(page);
   },
@@ -218,8 +137,8 @@ const cases = {
     await page.locator(".composer .composer-input").click();
     await until("the loading cover to go", () => page.locator("#app-loading").count(), (n) => n === 0);
     await palette(page, "admin");
-    await at(page, "Invites and links");
-    assert.equal(await focused(page), "Invites and links");
+    await at(page, "Overview");
+    assert.equal(await focused(page), "Overview");
     await page.locator(".adminpage-chats").focus();
     for (let i = 0; i < 40; i++) {
       await page.keyboard.press("Tab");
@@ -230,7 +149,7 @@ const cases = {
     await page.keyboard.press("Enter");
     await at(page, "Reports");
     assert.equal(await focused(page), "Reports");
-    assert.equal(await page.locator(".adminpage a[aria-current=page]").innerText(), "Reports");
+    assert.equal(await page.locator(".adminpage a[aria-current=page]").getAttribute("data-topic"), "reports");
     await page.locator(".adminpage-chats").focus();
     await page.keyboard.press("Enter");
     await closed(page);
@@ -238,14 +157,15 @@ const cases = {
     assert.equal(await page.evaluate(() => document.querySelectorAll("[inert]").length), 0);
   },
   "a sheet or a dialog opens over it": async () => {
-    const { page } = await person({ at: "#admin" });
+    const { page } = await person({ at: "#admin/invites" });
     await at(page, "Invites and links");
     const top = (sel) => page.evaluate((sel) => {
       const r = document.querySelector(sel).getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
       return !hit.closest(".adminpage");
     }, sel);
     await page.locator(".adminpage button", { hasText: "Create admin invite" }).click();
-    await until("the invite", () => page.getByText("Admin invite", { exact: true }).isVisible());
+    await until("the invite", () => page.locator(".sheet h2", { hasText: "Admin invite" }).isVisible());
+    assert.equal(await top(".overlay .sheet"), true, "in front of the page");
     await page.locator("button", { hasText: /^Done$/ }).click();
     await palette(page, "theme");
     await until("a sheet", () => page.locator(".overlay .sheet").isVisible());
@@ -257,8 +177,8 @@ const cases = {
     const { page } = await person({ size: { width: 390, height: 844 } });
     await palette(page, "admin");
     await at(page, "Admin");
-    assert.equal(await page.locator(".adminpage-side a:visible").count(), TOPICS.length);
-    for (const t of TOPICS) {
+    assert.equal(await page.locator(".adminpage-side a[data-topic]:visible").count(), TOPICS.length - 1, "this is Overview");
+    for (const t of TOPICS.slice(1)) {
       await link(page, t.title).click();
       await at(page, t.title);
       await sleep(150);
@@ -268,7 +188,7 @@ const cases = {
       await at(page, "Admin");
     }
     await page.setViewportSize({ width: 1100, height: 800 });
-    await at(page, "Invites and links");
+    await at(page, "Overview");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator(".adminpage button", { hasText: "Back to chats" }).click();
     await closed(page);
@@ -288,7 +208,7 @@ const cases = {
   },
   "going to a chat leaves Admin": async () => {
     const { page, thread } = await person({ at: "#admin" });
-    await at(page, "Invites and links");
+    await at(page, "Overview");
     await page.evaluate(async (id) => (await import("/static/shellverbs.js")).verbs.openThreadById(id), thread);
     await closed(page);
     assert.equal(await hash(page), "");
@@ -370,7 +290,7 @@ const cases = {
     await until("told", () => page.getByText("This page couldn’t be loaded.").isVisible());
     await page.unroute("**/adminpage.js");
     await page.getByRole("button", { name: "Try again" }).click();
-    await at(page, "Invites and links");
+    await at(page, "Overview");
   },
   "inside the iPhone and Mac apps, it's still the panel": async () => {
     const who = await person(), { page } = who;
@@ -405,23 +325,17 @@ async function pictures(folder) {
   const aoife = await member({ knows: [finn, dara] });
   const host = await browse(aoife, { name: "Aoife" });
   await host.page.evaluate(async () => (await import("/static/apps.js")).setupBridge().saveSpace({ name: "Harbour Choir", email: "hello@harbourchoir.example", description: "Tuesdays at 7. New voices always welcome." }));
-  // Each opens Eleven once, so their name is there to read.
-  const named = async (who, name) => {
-    const p = await browse(who, { name });
-    await until(name + "'s name", () => host.page.evaluate(async (id) => (await import("/static/shellstate.js")).roster.find((e) => e.user_id === id)?.label, who.id), (l) => l === name);
-    await p.ctx.close();
-  };
-  await Promise.all([named(finn, "Finn"), named(dara, "Dara")]);
+  await Promise.all([name(finn, "Finn"), name(dara, "Dara")]);
   for (const role of ["admin", "member"]) await post(`/api/admin/users/${dara.id}/role`, { role }, aoife.token);
   await report(aoife, "Third time this week.", { from: dara, about: finn });
   const looks = ["light", "dark"].flatMap((colorScheme) => [["wide", { width: 1280, height: 860 }], ["phone", { width: 390, height: 844 }]].map(([kind, size]) => [kind, size, colorScheme]));
   await Promise.all(looks.map(async ([kind, size, colorScheme]) => {
     const { page, load } = await browse(aoife, { name: "Aoife", size, colorScheme, deviceScaleFactor: 2 });
-    for (const t of [...(kind === "phone" ? [{ id: "", title: "Admin" }] : []), ...TOPICS]) {
+    for (const t of [...(kind === "phone" ? [{ id: "", title: "Admin" }] : []), ...TOPICS.slice(kind === "phone" ? 1 : 0)]) {
       await load("#admin/" + t.id);
       await at(page, t.title);
       await sleep(900);
-      await page.screenshot({ path: `${folder}/${kind}-${colorScheme}-${t.id || "list"}.png` });
+      await page.screenshot({ path: `${folder}/${kind}-${colorScheme}-${t.id || (kind === "phone" ? "list" : "overview")}.png` });
     }
   }));
   // And what's left of it for somebody who has just stopped being an admin.
@@ -434,25 +348,5 @@ async function pictures(folder) {
   await page.screenshot({ path: `${folder}/gone.png` });
 }
 
-const browser = await engine.launch({ executablePath: (ENGINE === "chromium" && process.env.LCHAT_CHROMIUM) || undefined });
-let failed = 0;
-try {
-  await until("the space", async () => (await fetch(SPACE + "/api/version")).ok);
-  sql("INSERT INTO config(key,value) VALUES('setup_complete','1') ON CONFLICT(key) DO UPDATE SET value='1'"); // no conversation about setting up
-  if (process.env.LCHAT_SHOTS) await pictures(process.env.LCHAT_SHOTS);
-  else {
-    if (ENGINE !== "chromium") delete cases["a tapped banner"]; // no reaching into the service worker
-    const waiting = Object.entries(cases).filter(([name]) => name.includes(process.env.ONLY || ""));
-    const worker = async () => {
-      for (let next; (next = waiting.shift());) {
-        const [name, run] = next;
-        try { await run(); console.log("PASS  " + name); } catch (e) { failed++; console.log("FAIL  " + name + "\n      " + e.message); }
-      }
-    };
-    await Promise.all([worker(), worker(), worker()]);
-  }
-} finally {
-  await browser.close();
-  await space.close();
-}
-process.exit(failed ? 1 : 0);
+if (ENGINE !== "chromium") delete cases["a tapped banner"]; // no reaching into the service worker
+await run(cases, pictures);

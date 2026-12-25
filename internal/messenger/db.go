@@ -794,7 +794,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_seq_from ON checkpoints(seq_fr
 -- There is at most ONE space thread per instance (spacethread.go): the
 -- create-if-absent transaction relies on this to make a racing second create
 -- fail loudly instead of forking the space log into two threads.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE kind = 'space';`)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE kind = 'space';` + journalJoinsIndex)
 	if err != nil {
 		return err
 	}

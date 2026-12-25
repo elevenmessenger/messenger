@@ -9,16 +9,18 @@ import { session, roster, threads, threadKeys, instanceKey } from "/static/shell
 export const avatarURLs = {}; // user id -> decrypted profile-photo object URL (cache)
 
 // A member's decrypted profile-photo object URL (instance key), or null.
-export async function avatarFor(userId) {
+// 🤖 known stands in for someone the member list hasn't got: an admin sees
+// people they share no chat with (peoplebridge.js).
+export async function avatarFor(userId, known) {
   if (avatarURLs[userId]) return avatarURLs[userId];
-  const e = roster.find((x) => x.user_id === userId);
+  const e = roster.find((x) => x.user_id === userId) || known;
   // The live agent Eleven is the UPGRADED built-in helper, not a stranger:
   // until someone gives it a custom photo it wears the app icon — the same
   // face as the scripted welcome/setup conversations (one Eleven).
   if (e && e.is_agent && !e.avatar && /^eleven$/i.test(e.label || "")) return "/static/icon-192.png";
   if (!e || !e.avatar || !instanceKey) return null;
   return loadPhoto(userId, e.avatar, instanceKey, () => {
-    const now = roster.find((x) => x.user_id === userId);
+    const now = roster.find((x) => x.user_id === userId) || known;
     return now && now.avatar;
   });
 }

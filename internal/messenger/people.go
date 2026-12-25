@@ -28,7 +28,9 @@ type User struct {
 	Devices int `json:"devices"`
 	// Joined is whether they ever came in. Ask this, never Devices.
 	Joined bool `json:"joined"`
-	// JoinedAt is when they first claimed a device (nil until they join).
+	// JoinedAt is when they first came in (nil until they do). Not their oldest
+	// device: signing out and in again leaves only a new one. Members from
+	// before joins were journalled get the day they were added.
 	JoinedAt *int64 `json:"joined_at,omitempty"`
 	// Pending is true while an unused, unexpired invite link is still out there.
 	Pending bool `json:"pending"`
@@ -42,6 +44,19 @@ type User struct {
 	Kind string `json:"kind,omitempty"`
 	// Role is 'admin' | 'moderator' | 'member' (authorisation only, no keys).
 	Role string `json:"role"`
+
+	// 🤖 The rest is for Admin's People page, which lists the whole space. The
+	// member list the chats use (connections) only has people you share a chat
+	// with. LabelBlob and Avatar are sealed under the instance key, as they are
+	// there: an admin's own browser opens them, and the server can't.
+	LabelBlob string `json:"label_blob,omitempty"`
+	Avatar    string `json:"avatar,omitempty"`
+	PublicKey string `json:"public_key,omitempty"` // to start a chat with them
+	// InvitedBy is a member's id, JoinedVia the label of the join link they used.
+	InvitedBy string `json:"invited_by,omitempty"`
+	JoinedVia string `json:"joined_via,omitempty"`
+	// NamedIn counts every report about them, open or closed.
+	NamedIn int `json:"named_in,omitempty"`
 }
 
 // joinedSQL is true for someone who has ever come in: they have a key, or a
@@ -70,18 +85,27 @@ func (db *DB) hasJoined(userID string) bool {
 	return err != nil || joined
 }
 
+// journalJoinsIndex finds when someone came in without reading the whole
+// journal, which has a row for every message.
+const journalJoinsIndex = `
+CREATE INDEX IF NOT EXISTS idx_journal_joins ON event_journal(thread_id, ts) WHERE kind = 'join';`
+
 func (db *DB) listUsers() ([]User, error) {
 	now := time.Now()
 	rows, err := db.sql.Query(`
 		SELECT u.id, u.label, u.created_at, COALESCE(u.is_agent, 0), COALESCE(u.role, 'member'),
 		  (SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = u.id AND `+inUseSQL+`),
-		  (SELECT MIN(d.created_at) FROM device_tokens d WHERE d.user_id = u.id),
+		  EXISTS (SELECT 1 FROM device_tokens d WHERE d.user_id = u.id),
+		  (SELECT MIN(j.ts) FROM event_journal j WHERE j.kind = 'join' AND j.thread_id = u.id),
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
 		     AND k.used_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)),
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
 		     AND k.thread_id IS NOT NULL AND k.used_at IS NULL),
 		  COALESCE((SELECT kind FROM bot_configs b WHERE b.user_id = u.id), 'ai'),
-		  COALESCE(u.public_key, '') <> ''
+		  COALESCE(u.public_key, ''), COALESCE(u.label_blob, ''), COALESCE(u.avatar_blob, ''),
+		  COALESCE(u.invited_by, ''),
+		  COALESCE((SELECT l.label FROM join_links l WHERE l.id = u.joined_via), ''),
+		  (SELECT COUNT(*) FROM reports r WHERE r.reported_id = u.id)
 		FROM users u ORDER BY u.created_at DESC`, idleSince(now), now.Unix())
 	if err != nil {
 		return nil, err
@@ -92,16 +116,20 @@ func (db *DB) listUsers() ([]User, error) {
 		var u User
 		var joinedAt sql.NullInt64
 		var pending, pendingDM, isAgent int
-		var hasKey bool
+		var hasDevice bool
 		var kind string
-		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Role, &u.Devices, &joinedAt, &pending, &pendingDM, &kind, &hasKey); err != nil {
+		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Role, &u.Devices, &hasDevice, &joinedAt, &pending, &pendingDM, &kind,
+			&u.PublicKey, &u.LabelBlob, &u.Avatar, &u.InvitedBy, &u.JoinedVia, &u.NamedIn); err != nil {
 			return nil, err
 		}
-		if joinedAt.Valid {
-			j := joinedAt.Int64
-			u.JoinedAt = &j
+		u.Joined = u.PublicKey != "" || hasDevice // any token at all, as in joinedSQL
+		if u.Joined {
+			at := u.CreatedAt
+			if joinedAt.Valid {
+				at = joinedAt.Int64
+			}
+			u.JoinedAt = &at
 		}
-		u.Joined = hasKey || joinedAt.Valid // any token at all, as in joinedSQL
 		u.Pending = pending > 0
 		u.PendingDM = pendingDM > 0
 		u.IsAgent = isAgent != 0
