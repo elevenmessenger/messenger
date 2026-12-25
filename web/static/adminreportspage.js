@@ -51,7 +51,13 @@ const face = (bridge, data, r) => {
 };
 
 // ---- one report ----
-export function reportPage({ bridge, reload }) {
+// What has been done about a report that's still open, because closing it
+// failed. It's closed as that when it can be, whichever button is pressed: the
+// one that did it may have gone, with the person.
+const did = new Map(); // a report's id -> what was done, in order: { action, to }
+
+// redraw paints everything again from what's known, reload reads it first.
+export function reportPage({ bridge, reload, redraw }) {
   const who = h("div", { class: "adminwho" }), sent = h("div"), acts = h("div");
   const done = h("p", { class: "admindone", role: "status", tabindex: "-1" });
   const box = h("div", null, who, sent, done, acts);
@@ -62,19 +68,31 @@ export function reportPage({ bridge, reload }) {
 
   // act does something about a report, then closes it as that. Closing it can
   // fail on its own, and pressing the button again mustn't do the thing twice.
-  const did = new Set();
-  const act = (r, action, deed) => async () => {
-    const once = r.id + " " + action;
-    if (deed && !did.has(once)) {
+  // Without a deed, it's only closed. to is which level, as there can be more.
+  const isDone = (r, action, to = "") => (did.get(r.id) || []).some((d) => d.action === action && d.to === to);
+  const act = (r, action, deed, which) => async () => {
+    const to = which ? which.value : "";
+    if (deed && !isDone(r, action, to)) {
       const said = await deed();
       if (said !== true) return said || R.FAIL;
-      did.add(once);
+      did.set(r.id, [...(did.get(r.id) || []), { action, to }]);
     }
-    const ok = await bridge.resolveReport(r.id, action);
-    if (ok) drafts.delete(r.id);
-    if (id !== r.id) { reload(); return; } // gone to another page meanwhile
-    drop();
-    landing = true; // paint puts the focus on the line that says it's closed
+    const as = deed ? action : did.get(r.id)?.at(-1).action || action;
+    const ok = await bridge.resolveReport(r.id, as);
+    if (id === r.id) {
+      drop();
+      landing = true; // paint puts the focus on the line that says it's closed
+    }
+    if (ok) {
+      // It is closed, even if nothing can be read again just now.
+      did.delete(r.id);
+      drafts.delete(r.id);
+      const now = data.reports.find((x) => x.id === r.id);
+      if (now) Object.assign(now, { status: "resolved", action: as, resolved_at: Date.now() / 1000, resolved_name: data.all.find((p) => p.me)?.name });
+      redraw();
+      reload();
+      return;
+    }
     await reload();
     const now = find();
     // Another admin may have closed it first. If it's still open, it failed.
@@ -99,7 +117,7 @@ export function reportPage({ bridge, reload }) {
   const level = (r, levels) => {
     const which = h("select", { "aria-labelledby": "adminask" }, levels.map((l) => h("option", { value: l.id }, l.name)));
     ask("level", { title: "Access level to remove", yes: "Remove level from " + r.reported_name, danger: true, field: which },
-      act(r, "demoted", () => bridge.removeFromLevel(which.value, r.reported_id)));
+      act(r, "demoted", () => bridge.removeFromLevel(which.value, r.reported_id), which));
   };
 
   const todo = (r) => {
@@ -115,7 +133,7 @@ export function reportPage({ bridge, reload }) {
         try { await act(r, "dismissed")(); } finally { busy = false; }
       } }),
       them && row({ key: "warn", title: R.warn(r.reported_name), onclick: () => warn(r) }),
-      them && r.in_group && asks("group", R.fromGroup(r.group_name), null, { body: `Remove ${r.reported_name} from ${r.group_name}?`, yes: R.fromGroup(r.group_name), danger: true },
+      them && r.in_group && !isDone(r, "removed_thread") && asks("group", R.fromGroup(r.group_name), null, { body: `Remove ${r.reported_name} from ${r.group_name}?`, yes: R.fromGroup(r.group_name), danger: true },
         act(r, "removed_thread", () => bridge.removeFromThread(r.thread_id, r.reported_id))),
       levels.length > 0 && row({ key: "level", title: R.LEVEL, danger: true, onclick: () => level(r, levels) }),
       them && asks("remove", W.REMOVE, W.REMOVE_SUB, W.ASK.remove(r.reported_name), act(r, "removed_space", removal(r, false))),

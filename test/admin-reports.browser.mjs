@@ -145,6 +145,88 @@ const cases = {
       assert.equal(await page.getByText("again", { exact: true }).isVisible(), true, "what was sent is still there");
     }
   },
+  "it's closed, even if the reading again after it fails": async () => {
+    const { page, report: id } = await filed("Ada Croft", "again");
+    let after = false;
+    await page.route("**/resolve", async (r) => { after = true; await r.continue(); });
+    await page.route("**/api/admin/reports", (r) => (after ? r.abort() : r.continue()));
+    await button(page, "Close, nothing needed").click();
+    await until("closed", () => focused(page), (t) => t === "Closed by Aoife. Nothing was needed.");
+    await sleep(800);
+    assert.equal(await focused(page), "Closed by Aoife. Nothing was needed.");
+    assert.equal(outcome(id), "resolved dismissed");
+    await page.locator(".adminpage-up").click();
+    await at(page, "Reports");
+    assert.equal(await row(page, "Ada Croft: spam").count(), 0);
+    await tab(page, "Closed").click();
+    assert.equal(await row(page, "Ada Croft: spam").count(), 1);
+  },
+  "it's closed, even if another reading starts meanwhile": async () => {
+    const { page, report: id } = await filed("Bo Lind", "again");
+    let after = 0, release;
+    const second = new Promise((r) => { release = r; });
+    await page.route("**/resolve", async (r) => { after = 1; await r.continue(); });
+    await page.route("**/api/admin/reports", async (r) => {
+      if (!after) return r.continue();
+      if (after++ > 1) { release(); return r.abort(); } // the newer one gets nowhere
+      await second;
+      await r.continue();
+    });
+    await button(page, "Close, nothing needed").click();
+    await until("reading again", () => after, (n) => n > 1);
+    await page.evaluate(async () => (await import("/static/adminway.js")).adminRoleChecked());
+    await until("and again", () => after, (n) => n > 2);
+    await sleep(500);
+    assert.equal(await focused(page), "Closed by Aoife. Nothing was needed.");
+    assert.equal(await page.getByText("That couldn’t be done. Try again.").count(), 0);
+    assert.equal(outcome(id), "resolved dismissed");
+  },
+  "what was done is what it's closed as, though the button has gone": async () => {
+    for (const [called, press, yes, line, action] of [
+      ["Cy Ward", "Remove from the space", "Remove from the space", "They were removed from the space.", "removed_space"],
+      ["Di Moor", "Remove and ban", "Remove and ban", "They were banned.", "banned"],
+      ["Ed Lowe", "Remove from Rota", "Remove from Rota", "They were removed from the chat.", "removed_thread"],
+      ["Fay Birch", "Remove an access level…", "Remove level from Fay Birch", "An access level was removed.", "demoted"],
+    ]) {
+      const who = await filed(called, "again"), { page, about, report: id } = who;
+      if (action === "demoted") {
+        sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-f','Tenors',1); INSERT INTO user_tiers(tier_id,user_id,created_at) VALUES('lvl-f','${about.id}',1);`);
+        await who.load("#admin/reports/" + id);
+      }
+      await page.route("**/resolve", (r) => r.abort());
+      await button(page, press).click();
+      await button(page, yes).click();
+      await until("told", () => focused(page), (t) => t === "That couldn’t be done. Try again.");
+      await until("its button to go", () => button(page, press).count(), (n) => n === 0);
+      assert.equal(outcome(id), "open");
+      await page.unroute("**/resolve");
+      // Still known after a look at the chats.
+      await button(page, "Close, nothing needed").waitFor();
+      await page.locator(".adminpage-chats").click();
+      await page.goBack();
+      await button(page, "Close, nothing needed").click();
+      await until("closed", () => focused(page), (t) => t === "Closed by Aoife. " + line);
+      assert.equal(outcome(id), "resolved " + action);
+    }
+  },
+  "a second level, after closing the report failed": async () => {
+    const who = await filed("Gil Hart", "again"), { page, about, report: id } = who, held = () => db(`SELECT count(*) FROM user_tiers WHERE user_id='${about.id}'`);
+    for (const n of ["Reds", "Blues"]) sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-${n}','${n}',1); INSERT INTO user_tiers(tier_id,user_id,created_at) VALUES('lvl-${n}','${about.id}',1);`);
+    await who.load("#admin/reports/" + id);
+    await page.route("**/resolve", (r) => r.abort());
+    const off = async (n) => {
+      await button(page, "Remove an access level…").click();
+      await page.locator(".adminask select").selectOption({ label: n });
+      await button(page, "Remove level from Gil Hart").click();
+    };
+    await off("Reds");
+    await until("told", () => focused(page), (t) => t === "That couldn’t be done. Try again.");
+    assert.equal(held(), "1");
+    await page.unroute("**/resolve");
+    await off("Blues");
+    await until("closed", () => focused(page), (t) => t === "Closed by Aoife. An access level was removed.");
+    assert.equal(held(), "0");
+  },
   "about somebody who has gone, and one that can't be read": async () => {
     const who = await filed("Xan Bell", "again"), { page, about, report: id } = who;
     const old = await report(await member(), "not for this admin", { about, more: {} });
@@ -195,14 +277,19 @@ const cases = {
     await load("#admin/reports/log");
     await until("the latest first", () => row(page, "Aoife warned Cleo Vance").count(), (n) => n === 1);
     assert.match(await row(page, "Aoife warned Cleo Vance").innerText(), /Today, /);
-    assert.equal(await page.locator(".adminpage-main .adminrow:visible").count(), 100);
+    // A page of them, and any the other cases have just added.
+    const first = await page.locator(".adminpage-main .adminrow:visible").count();
+    assert.ok(first >= 100 && first < 120, String(first));
     await button(page, "Show older").focus();
     await page.keyboard.press("Enter");
     await until("more", () => page.locator(".adminpage-main .adminrow:visible").count(), (n) => n > 130);
-    await page.route("**/api/admin/audit**", (r) => r.abort());
+    // No answer until "Try again" is pressed: the other cases have it read too.
+    let pressed = false;
+    await page.exposeFunction("__pressed", () => { pressed = true; });
+    await page.route("**/api/admin/audit**", (r) => (pressed ? r.continue() : r.abort()));
     await load("#admin/reports/log");
     await says(page, "This page couldn’t be loaded. Check your connection and try again.");
-    await page.unroute("**/api/admin/audit**");
+    await button(page, "Try again").evaluate((b) => b.addEventListener("click", () => window.__pressed().then(() => b.click()), { once: true }));
     await button(page, "Try again").click();
     await until("there", () => row(page, "Aoife warned Cleo Vance").count(), (n) => n === 1);
   },

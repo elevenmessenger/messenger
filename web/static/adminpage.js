@@ -105,7 +105,7 @@ export function mount(page) {
   const everyone = peopleList({ bridge });
   const someone = personPage({ bridge, qrCanvas, reload: () => load(), leave: () => openAdmin("people", true) });
   const reports = reportsList({ bridge });
-  const report = reportPage({ bridge, reload: () => load() });
+  const report = reportPage({ bridge, reload: () => load(), redraw: () => draw() });
   const log = logPage({ bridge });
   const invite = h("button", { type: "button", class: "adminpage-act", onclick: () => showNewChat("invite") }, "Invite someone");
   // In place of a page of its own when it couldn't be read.
@@ -139,7 +139,6 @@ export function mount(page) {
       data = {
         all, asking,
         reports: filed,
-        open: filed.filter((r) => r.status === "open"),
         here: all.filter((p) => p.joined && !p.is_agent),
         // An invite whose link has run out can still be cancelled or sent again.
         waiting: all.filter((p) => !p.joined && !p.is_agent),
@@ -148,7 +147,13 @@ export function mount(page) {
       };
     }
     failed.firstChild.textContent = data ? "" : LOAD;
+    draw();
+    log.refresh();
+  }
+
+  function draw() {
     if (data) {
+      data.open = data.reports.filter((r) => r.status === "open");
       paintCounts();
       paintOverview(overview, data, { bridge });
       everyone.paint(data);
@@ -156,7 +161,6 @@ export function mount(page) {
       reports.paint(data);
       report.paint(data);
     }
-    log.refresh();
     paint();
   }
 
