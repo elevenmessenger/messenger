@@ -4,6 +4,7 @@
 // A level has a key of its own, made and handed out in the browsers of people
 // who hold it (billingui.js). The server only has copies it can't open.
 import { ensureTierKeys, loadTiers } from "/static/billingui.js";
+import { knownPerson } from "/static/peoplebridge.js";
 import { session, tiers } from "/static/shellstate.js";
 
 // readLevels: the levels and how the space takes payments, or null.
@@ -29,7 +30,8 @@ export function setIn(level, person, into) {
     } catch {
       return false;
     }
-    if (into) await ensureTierKeys(level).catch(() => {}); // whoever holds the key gives it to them later
+    if (!into) return true;
+    await ensureTierKeys(level, (id) => knownPerson(id)?.public_key).catch(() => {}); // or somebody else who holds it gives it to them later
     return true;
   }));
 }

@@ -19,8 +19,10 @@ export const styles = `
 .adminpage .adminapp form > label { display: block; margin: 0 4px 18px; font-size: 15px; font-weight: 600; line-height: 1.35; }
 .adminpage .adminapp form > label > :is(input:not([type=checkbox]), textarea, select) { display: block; width: 100%; box-sizing: border-box; margin: 6px -4px 0; font-size: 16px; font-weight: 400; }
 .adminpage .adminapp form > label:has(> [type=checkbox]) { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: 10px; min-height: 28px; font-weight: 400; }
+.adminpage .adminapp button { margin: 0; padding: 10px 18px; border: 0; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .adminpage .adminapp [type=checkbox] { flex: none; width: 20px; height: 20px; margin: 0; }
 .adminpage .adminapp p { margin: 0 4px 18px; font-size: 14px; line-height: 1.45; color: var(--muted); }
+.adminpage .adminapp form { max-width: none; margin: 0; padding: 0; }
 .adminpage .adminapp h3 { display: none; } /* it's the page's own title */
 `;
 
@@ -125,11 +127,12 @@ export function membersPage({ bridge, store, changed }) {
   const set = async (l, p, into) => {
     wanted.set(p.id, into);
     done.textContent = "";
+    paint(); // as pressed, so that a refusal is drawn as a change back
     const ok = await setIn(l.id, p.id, into);
-    if (level.at() !== l.id) return changed();
-    if (!ok) done.textContent = FAILED;
-    await changed();
+    if (ok) await changed();
+    if (level.at() !== l.id) return;
     wanted.delete(p.id);
+    if (!ok) done.textContent = FAILED;
     paint();
   };
   const press = (l, p) => (e) => {
