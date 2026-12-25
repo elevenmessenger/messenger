@@ -442,7 +442,8 @@ export function render(state, el, ctx) {
 
   levelsSection(kit);
 
-  const repaintReports = reportsSection(kit);
+  // Admin's page has its own Reports (adminreportspage.js).
+  if (!ctx.ownReports) reportsSection(kit);
 
   // ---- Updates ---------------------------------------------------------------
   const updSec = section("Updates", "server");
@@ -725,9 +726,6 @@ export function render(state, el, ctx) {
   // they're People (adminpeoplepage.js); the panel is for what ONLY an admin
   // can touch.
 
-  // 🤖 For the page: a report or a request to join has just come in.
-  return () => {
-    repaintJoins();
-    repaintReports();
-  };
+  // 🤖 For the page: a request to join has just come in.
+  return repaintJoins;
 }

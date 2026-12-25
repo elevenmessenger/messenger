@@ -81,7 +81,7 @@ export function startAdmin() {
 // asking the server until the whole page was reloaded, and a reload loses a
 // message that's being edited. A fetch that failed can be made again, and the
 // import then finds the files in the browser's cache.
-export const PARTS = ["adminpage", "adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "adminoverview", "adminpeoplepage", "adminrows", "adminwords", "invitelink", "contribute-ui"];
+export const PARTS = ["adminpage", "adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "adminask", "adminoverview", "adminpeoplepage", "adminreportspage", "adminreportwords", "adminrows", "adminwords", "invitelink", "contribute-ui"];
 const fetchParts = () => Promise.all(PARTS.map(async (name) => {
   const path = `/static/${name}.js`;
   const r = await fetch(import.meta.resolve ? import.meta.resolve(path) : path);
@@ -105,7 +105,7 @@ async function follow() {
       await fetchParts();
       const m = await import("/static/adminpage.js");
       if (page !== mine || !verbs.isAdmin()) return; // closed, or no longer an admin
-      if (shown) return shown.show(placeIn(location.hash) || { topic: "" });
+      if (shown) return shown.show(placeIn(location.hash) || { topic: "", id: "" });
       page.replaceChildren();
       made = m.mount(page);
     } catch (e) {
@@ -116,7 +116,7 @@ async function follow() {
     shown = made;
     told = "";
   }
-  shown.show(placeIn(location.hash) || { topic: "" });
+  shown.show(placeIn(location.hash) || { topic: "", id: "" });
 }
 
 function putUp() {

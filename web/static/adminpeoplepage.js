@@ -1,9 +1,9 @@
 // 🤖 adminpeoplepage.js: Admin's People. Everyone in the space, the invites
 // nobody has used yet, and each person's own page: what they're allowed to do,
-// and removing them. A question is asked where the button was, never in a box
-// over the page.
+// and removing them.
 import { h } from "/static/dom.js";
 import { avatarFace, head, repaint, row, rows } from "/static/adminrows.js";
+import { asker } from "/static/adminask.js";
 import * as W from "/static/adminwords.js";
 import { showInviteLink } from "/static/invitelink.js";
 
@@ -51,36 +51,8 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
   const who = h("div", { class: "adminwho" }), acts = h("div");
   const done = h("p", { class: "admindone", role: "status", tabindex: "-1" });
   const box = h("div", null, who, done, acts);
-  let data = null, id = "", asking = false;
-
-  // ask puts a question where the buttons were. Escape and "Cancel" put them
-  // back, and so does a failure, with a line saying so.
-  const ask = (key, { title, body, yes, no = "Cancel", danger }, run) => {
-    asking = true;
-    done.textContent = "";
-    const first = title ? h("h2", { tabindex: "-1", id: "adminask" }, title) : h("p", { tabindex: "-1", id: "adminask" }, body);
-    const back = (say) => {
-      asking = false;
-      if (say) done.textContent = say;
-      paint();
-      (say ? done : box.querySelector(`[data-key="${key}"]`) || done).focus();
-    };
-    const go = h("button", { type: "button", class: danger ? "danger" : null }, yes), keep = h("button", { type: "button", class: "secondary", onclick: () => back() }, no);
-    go.onclick = async () => {
-      const mine = id;
-      go.disabled = keep.disabled = true;
-      const say = await run();
-      if (id !== mine || !asking) return; // gone to another page meanwhile
-      if (say) return back(say);
-      asking = false;
-    };
-    acts.replaceChildren(h("div", { class: "adminrows adminask", role: "group", "aria-labelledby": "adminask", onkeydown: (e) => {
-      if (e.key !== "Escape" || go.disabled) return;
-      e.stopPropagation();
-      back();
-    } }, first, title && h("p", null, body), h("div", null, go, keep)));
-    first.focus();
-  };
+  let data = null, id = "";
+  const { ask, asking, drop } = asker({ acts, done, paint: () => paint() });
 
   // Each hands back the line to say, or nothing once the page has moved on.
   const failed = (r, otherwise) => (r === "last admin" ? W.LAST : r === "not joined" ? W.NOT_JOINED : otherwise);
@@ -93,7 +65,7 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
   const remove = (p, ban) => async () => {
     const r = await bridge.removePerson(p.id, ban);
     if (r !== "ok") return failed(r, "Couldn't remove them. Try again.");
-    asking = false;
+    drop();
     await reload();
     leave();
   };
@@ -144,7 +116,7 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
     }) }),
     row({ key: "cancel", title: W.CANCEL, danger: true, onclick: () => ask("cancel", W.ASK.cancel(), async () => {
       if (!(await bridge.cancelInvite(p.id))) return "Couldn't remove them. Try again.";
-      asking = false;
+      drop();
       await reload();
       leave();
     }) }),
@@ -153,7 +125,7 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
   const find = () => data.all.find((p) => p.id === id);
   const paint = () => {
     const p = find();
-    if (!p || asking) return; // never over a question that's being answered
+    if (!p || asking()) return; // never over a question that's being answered
     const sub = p.joined ? W.cameBy(p) : W.notJoined(p.created_at);
     who.replaceChildren(avatarFace(face(bridge, p), true), h("p", null, sub));
     repaint(acts, p.joined ? joined(p) : invited(p));
@@ -165,7 +137,7 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
     show: (person) => {
       if (person === id) return;
       id = person;
-      asking = false;
+      drop();
       done.textContent = "";
       who.replaceChildren();
       acts.replaceChildren();

@@ -199,7 +199,7 @@ const cases = {
     await lit(who, false, "once read");
     // One that arrives while it's being read doesn't light it.
     await report(who, "the second", { about: tomas });
-    await until("it shows", () => page.getByText("the second").first().isVisible());
+    await until("it shows", () => link(page, "Reports").innerText(), (t) => t.includes(String(open())));
     await lit(who, false, "while reading");
     await sleep(500);
     await who.load("#admin/people/" + tomas.id); // and they stay read

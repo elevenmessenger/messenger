@@ -393,6 +393,12 @@ Frontend module layout:
   `adminrows.js`, and what they ask the server in `peoplebridge.js`, which opens
   the sealed names in the admin's own browser. `invitelink.js` is the sheet with
   a new invite's link. Browser suite: `test/admin-people.browser.mjs`.
+- 🤖 `adminreportspage.js` — Admin's Reports: the open and closed lists, a page for
+  each report (`#admin/reports/<id>`) and what admins have done
+  (`#admin/reports/log`). Words in `adminreportwords.js` (pure, tested). A question
+  is asked where the buttons were (`adminask.js`, People's too), and a half-written
+  warning outlasts a new report. Admin's own chat, and the iPhone and Mac apps,
+  still show `adminpanel-reports.js`. Browser suite: `test/admin-reports.browser.mjs`.
 - 🤖 `signout.js` — what someone is asked before signing out of a space: saved,
   the only device, or neither (rules pure, tested).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier
