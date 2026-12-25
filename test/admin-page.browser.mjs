@@ -14,7 +14,7 @@
 // page instead of running the cases.
 import assert from "node:assert/strict";
 import { TOPICS, GONE } from "../web/static/admintopics.js";
-import { ADMIN, ENGINE, SPACE, ask, at, browse, closed, focused, hash, link, member, name, palette, person, post, report, run, sleep, sql, until } from "./adminbrowser.mjs";
+import { ADMIN, ENGINE, SPACE, ask, at, browse, closed, embedded, focused, hash, link, member, name, palette, person, post, report, run, sleep, sql, until } from "./adminbrowser.mjs";
 
 // tap: what the service worker does with a push, then with a tap on it. A
 // browser only lets a worker bring a page forward for a real tap, so that one
@@ -37,11 +37,16 @@ async function tap({ ctx }, data, shut) {
   }, [data, shut]);
 }
 
-// what's in a panel: its headings, and how many things there are to use.
-const inside = (page, root) => page.evaluate((root) => {
-  const el = document.querySelector(root);
-  return { heads: [...el.querySelectorAll("h2")].map((x) => x.textContent), uses: el.querySelectorAll("input, select, textarea, button").length };
-}, root);
+// what's in a panel: its headings, and how many things there are to use. Not
+// what the page has pages of its own for (admin-reports, admin-invites and
+// admin-settings.browser.mjs).
+const OWN = ["reports", "invites", "profile", "server"].map((t) => `[data-topic="${t}"]`).join();
+const inside = (page, root) => page.evaluate(([root, own]) => {
+  const its = (what) => [...document.querySelector(root).querySelectorAll(what)].filter((x) => !x.closest(own));
+  return { heads: its("h2").map((x) => x.textContent), uses: its("input, select, textarea, button").length };
+}, [root, OWN]);
+
+const openPanel = (page) => page.evaluate(async () => { const { verbs } = await import("/static/shellverbs.js"); await verbs.openThread(await verbs.resolveAppThread("admin")); });
 
 const cases = {
   "every way in": async () => {
@@ -75,7 +80,7 @@ const cases = {
   },
   "nothing's missing": async () => {
     const { page } = await person();
-    await page.evaluate(async () => { const { verbs } = await import("/static/shellverbs.js"); await verbs.openThread(await verbs.resolveAppThread("admin")); });
+    await openPanel(page);
     await until("the panel", () => page.locator("#interface-pane .admin-group").count());
     await sleep(1200);
     const panel = await inside(page, "#interface-pane .admin-root");
@@ -88,7 +93,6 @@ const cases = {
       await link(page, t.title).click();
       await at(page, t.title);
       seen.push(...await page.evaluate(() => [...document.querySelectorAll(".adminpage .admin-group")].filter((g) => g.offsetParent).map((g) => g.querySelector("h2").textContent)));
-      assert.equal(await page.locator(".adminpage .admin-preview").isVisible(), t.id === "profile");
     }
     assert.deepEqual([...seen].sort(), [...panel.heads].sort(), "each section once");
   },
@@ -163,7 +167,7 @@ const cases = {
       const r = document.querySelector(sel).getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
       return !hit.closest(".adminpage");
     }, sel);
-    await page.locator(".adminpage button", { hasText: "Create admin invite" }).click();
+    await page.locator(".adminpage button", { hasText: "Invite an admin…" }).click();
     await until("the invite", () => page.locator(".sheet h2", { hasText: "Admin invite" }).isVisible());
     assert.equal(await top(".overlay .sheet"), true, "in front of the page");
     await page.locator("button", { hasText: /^Done$/ }).click();
@@ -213,25 +217,10 @@ const cases = {
     await closed(page);
     assert.equal(await hash(page), "");
   },
-  "a new report shows by itself, but not over a half-written warning": async () => {
-    const about = await member({ role: "member" }), who = await person({ knows: [about], at: "#admin/reports" }), { page } = who;
-    await at(page, "Reports");
-    await report(who, "the first one", { about });
-    await until("it's there", () => page.getByText("the first one").isVisible());
-    // The other cases' reports are listed here too.
-    await page.locator(".adminpage .admin-report", { hasText: "the first one" }).locator("button", { hasText: "Warn…" }).click();
-    await page.locator(".admin-report-detail textarea").fill("Please stop.");
-    await report(who, "the second one");
-    await sleep(1200);
-    assert.equal(await page.locator(".admin-report-detail textarea").inputValue(), "Please stop.");
-    await page.locator(".adminpage button", { hasText: "Send warning" }).click();
-    await until("now the second", () => page.getByText("the second one").isVisible());
-  },
   "no longer an admin": async () => {
-    const boss = await member(), who = await person({ at: "#admin/reports" }), { page } = who;
+    const boss = await member(), who = await person(), { page } = who;
     const role = (r) => post(`/api/admin/users/${who.id}/role`, { role: r }, boss.token);
-    await at(page, "Reports");
-    await report(who, "something private");
+    await who.load("#admin/reports/" + await report(who, "something private"));
     await until("it's there", () => page.getByText("something private").isVisible());
     assert.equal((await role("member")).changed, true);
     await until("told", () => page.locator(".adminpage").innerText(), (t) => t === GONE + "\nBack to chats" || t === GONE + "\n\nBack to chats");
@@ -239,7 +228,7 @@ const cases = {
     assert.equal(await focused(page), GONE);
     // Asked back while it's still on screen.
     await role("admin");
-    await at(page, "Reports");
+    await until("it's back", () => page.getByText("something private").isVisible());
     await role("member");
     await until("told again", () => page.getByText(GONE).isVisible());
     await page.locator(".adminpage button", { hasText: "Back to chats" }).click();
@@ -253,7 +242,7 @@ const cases = {
     const boss = await member(), who = await person(), { page } = who;
     const role = (r) => post(`/api/admin/users/${who.id}/role`, { role: r }, boss.token);
     await report(who, "something private");
-    await page.evaluate(async () => { const { verbs } = await import("/static/shellverbs.js"); await verbs.openThread(await verbs.resolveAppThread("admin")); });
+    await openPanel(page);
     await until("it's there", () => page.getByText("something private").isVisible());
     await role("member");
     await until("told", () => page.locator("#interface-pane").getByText(GONE).isVisible());
@@ -285,7 +274,7 @@ const cases = {
   },
   "it couldn't be loaded": async () => {
     // The page itself, then one of the files it's made of.
-    for (const file of ["adminpage", "adminpanel-reports"]) {
+    for (const file of ["adminpage", "adminlinkspage"]) {
       const { page } = await person({ serviceWorkers: "block" });
       await until("the loading cover to go", () => page.locator("#app-loading").count(), (n) => n === 0);
       await page.locator(".composer .composer-input").click();
@@ -305,19 +294,8 @@ const cases = {
     }
   },
   "inside the iPhone and Mac apps, it's still the panel": async () => {
-    const who = await person(), { page } = who;
-    const embed = await page.evaluate(async () => {
-      const { verbs } = await import("/static/shellverbs.js"), s = await import("/static/shellstate.js");
-      const threadId = await verbs.resolveAppThread("admin");
-      return { token: s.session.token, name: "Sam", threadId, threadKey: s.threadKeyB64[threadId], myUserId: s.myUserId, instanceKey: s.instanceKeyB64, view: "interface" };
-    });
-    const inApp = await who.ctx.newPage(), said = [];
-    await inApp.exposeFunction("__said", (m) => said.push(m));
-    await inApp.addInitScript((e) => {
-      window.__lchatEmbed = e;
-      window.webkit = { messageHandlers: new Proxy({}, { get: () => ({ postMessage: (m) => window.__said(JSON.stringify(m)) }) }) };
-    }, embed);
-    await inApp.goto(SPACE + "/#admin/reports");
+    const who = await person();
+    const inApp = await embedded(who, "#admin/reports");
     await until("the panel", () => inApp.locator(".admin-group:visible").count(), (n) => n === 11);
     await sleep(800);
     const already = await inApp.locator(".admin-report:visible").count(); // the other cases'

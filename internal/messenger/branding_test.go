@@ -220,3 +220,47 @@ func TestBrandingSealRequiresAdmin(t *testing.T) {
 		t.Fatal("non-admin sealed branding")
 	}
 }
+
+// A change says which blob it was made from, and is refused if another admin's
+// got in first. One that doesn't say, from a page loaded before that was asked,
+// is still taken.
+func TestBrandingChangeFromAnOldBlobIsRefused(t *testing.T) {
+	ts, srv := newTestServer(t)
+	send := func(path, blob string, was any) int {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{
+			"branding_blob": blob, "branding_salt": "salt123", "branding_key_sealed": "WRAPPED(B)", "avatar_sealed": blob + " photo",
+			"name": "Family Chat", "branding_was": was,
+		})
+		return adminReq(t, "POST", ts.URL+"/api/admin/branding/"+path, "application/json", body).StatusCode
+	}
+	holds := func(want string) {
+		t.Helper()
+		blob, _, _ := srv.db.getConfig("branding_blob")
+		photo, _, _, _ := srv.db.getInstanceAvatar()
+		if blob != want || want != "" && string(photo) != want+" photo" {
+			t.Fatalf("holds %q with photo %q, want %q", blob, photo, want)
+		}
+	}
+	for _, step := range []struct {
+		path, blob string
+		was        any
+		status     int
+		holds      string
+	}{
+		{"seal", "one", "gone", 409, ""}, // unsealed meanwhile
+		{"seal", "one", "", 200, "one"},
+		{"seal", "two", "", 409, "one"}, // sealed meanwhile
+		{"seal", "two", "one", 200, "two"},
+		{"seal", "three", "one", 409, "two"},
+		{"unseal", "", "one", 409, "two"},
+		{"seal", "four", nil, 200, "four"},
+		{"unseal", "", "four", 200, ""},
+		{"unseal", "", "four", 409, ""},
+	} {
+		if got := send(step.path, step.blob, step.was); got != step.status {
+			t.Fatalf("%s %q from %v: %d, want %d", step.path, step.blob, step.was, got, step.status)
+		}
+		holds(step.holds)
+	}
+}

@@ -158,6 +158,8 @@ export function render(state, el, ctx) {
 
   // 🤖 topic: which of the page's topics it belongs to (admintopics.js). The
   // thread's own panel shows them all, one after another.
+  // Admin's page has pages of its own for most of them, and hands in own.
+  const has = (topic) => !(ctx.own || []).includes(topic);
   const section = (title, topic) => {
     const s = document.createElement("div");
     s.className = N.cls("group");
@@ -166,7 +168,7 @@ export function render(state, el, ctx) {
     h.className = N.cls("eyebrow");
     h.textContent = title;
     s.appendChild(h);
-    root.appendChild(s);
+    if (has(topic)) root.appendChild(s);
     return s;
   };
   const statusLine = (parent) => {
@@ -232,12 +234,12 @@ export function render(state, el, ctx) {
   previewDesc.className = "admin-preview-desc";
   previewDesc.style.display = "none";
   preview.append(previewGlyph, previewPhoto, previewTitle, previewSub, previewDesc);
-  root.appendChild(preview);
+  if (has("profile")) root.appendChild(preview);
   const previewCaption = document.createElement("div");
   previewCaption.className = N.cls("preview-caption");
   previewCaption.dataset.topic = "profile";
   previewCaption.textContent = "What people see when you invite them";
-  root.appendChild(previewCaption);
+  if (has("profile")) root.appendChild(previewCaption);
 
   const paintPreview = (name, hasPhoto, alt) => {
     previewTitle.textContent = "You're invited to " + (name || "your space");
@@ -338,7 +340,7 @@ export function render(state, el, ctx) {
     }
   };
 
-  const repaintJoins = joinLinksSection(kit);
+  if (has("invites")) joinLinksSection(kit);
 
   // ---- Privacy: sealed branding (docs/no-plaintext.md) ------------------------
   // One switch: lock the space's name, description, photo, and admin contact
@@ -442,7 +444,7 @@ export function render(state, el, ctx) {
 
   levelsSection(kit);
 
-  const repaintReports = reportsSection(kit);
+  if (has("reports")) reportsSection(kit);
 
   // ---- Updates ---------------------------------------------------------------
   const updSec = section("Updates", "server");
@@ -725,9 +727,4 @@ export function render(state, el, ctx) {
   // they're People (adminpeoplepage.js); the panel is for what ONLY an admin
   // can touch.
 
-  // 🤖 For the page: a report or a request to join has just come in.
-  return () => {
-    repaintJoins();
-    repaintReports();
-  };
 }

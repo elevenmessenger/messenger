@@ -2,17 +2,23 @@
 // and on a phone they're a list that opens one at a time. It's fetched the
 // first time an admin opens it (adminway.js).
 //
-// Overview and People are pages of their own (adminoverview.js,
-// adminpeoplepage.js), drawn from one reading of who's here and what's waiting.
-// The settings themselves are adminpanel.js, the same ones Admin's chat still
-// shows. They're drawn once and the page shows one topic's sections at a time,
-// so half-written text is still there after a look at another topic.
+// Overview, People, Invites and links, and Reports are pages of their own
+// (adminoverview.js, adminpeoplepage.js, adminlinkspage.js,
+// adminreportspage.js), drawn from one reading of who's here and what's waiting.
+// So are Name and photo and Server (adminprofilepage.js, adminserverpage.js),
+// drawn from the space's settings. The other settings are adminpanel.js, the
+// same ones Admin's chat still shows. Each is made once and shown when it's
+// asked for, so half-written text is still there after a look at another topic.
 import { styles as panelStyles, render } from "/static/adminpanel.js";
 import { needs, paintOverview } from "/static/adminoverview.js";
 import { peopleList, personPage, styles as peopleStyles } from "/static/adminpeoplepage.js";
+import { ASKING, NEW, askingPage, invitesPage, linkPage, linkStore, newLinkPage, styles as linkStyles } from "/static/adminlinkspage.js";
+import { FORM, profilePage, spaceStore, styles as profileStyles } from "/static/adminprofilepage.js";
+import { repairPage, serverPage } from "/static/adminserverpage.js";
+import { logPage, reportPage, reportsList, styles as reportStyles } from "/static/adminreportspage.js";
 import { chevron, repaint, styles as rowStyles } from "/static/adminrows.js";
 import { backToChats, openAdmin, topicRead } from "/static/adminway.js";
-import { LOAD, TOPICS } from "/static/admintopics.js";
+import { LOAD, LOG, TOPICS } from "/static/admintopics.js";
 import { askingCount, reportCount } from "/static/adminwords.js";
 import { setupBridge } from "/static/apps.js";
 import { injectStyles } from "/static/appmount.js";
@@ -20,6 +26,7 @@ import { h } from "/static/dom.js";
 import { showNewChat } from "/static/lazysurfaces.js";
 import { qrCanvas } from "/static/qrcode.js";
 
+const OWN = ["", "people", "invites", "reports", "profile", "server"]; // pages of their own, not the panel's
 const NARROW = "(max-width: 720px)"; // where the chats go to one column too
 
 const styles = `
@@ -78,7 +85,7 @@ const styles = `
 
 export function mount(page) {
   injectStyles("admin-ui", panelStyles);
-  injectStyles("adminpage", rowStyles + peopleStyles + styles);
+  injectStyles("adminpage", rowStyles + peopleStyles + reportStyles + linkStyles + profileStyles + styles);
   const bridge = setupBridge();
 
   // On a phone this is Admin's front page: what needs you, then the topics.
@@ -102,38 +109,56 @@ export function mount(page) {
   const overview = h("div");
   const everyone = peopleList({ bridge });
   const someone = personPage({ bridge, qrCanvas, reload: () => load(), leave: () => openAdmin("people", true) });
+  const reports = reportsList({ bridge });
+  const report = reportPage({ bridge, reload: () => load(), redraw: () => draw() });
+  const log = logPage({ bridge });
+  const store = linkStore({ bridge, changed: () => { if (page.isConnected) { paintLinks(); paint(); } } });
+  const toLink = (id) => openAdmin("invites" + (id && "/" + id), true);
+  const invites = invitesPage({ bridge, store, qrCanvas });
+  const asking = askingPage({ bridge, store, reload: () => load(), redraw: () => draw() });
+  const joinLink = linkPage({ bridge, store, open: toLink });
+  const newLink = newLinkPage({ bridge, store, open: toLink });
   const invite = h("button", { type: "button", class: "adminpage-act", onclick: () => showNewChat("invite") }, "Invite someone");
-  // In place of Overview or People when they couldn't be read.
+  const save = h("button", { type: "submit", form: FORM, class: "adminpage-act" }, "Save");
+  const space = spaceStore({ bridge, changed: () => { if (page.isConnected) { paintSpace(); paint(); } } });
+  const profile = profilePage({ bridge, store: space });
+  const server = serverPage({ bridge, store: space });
+  const repair = repairPage({ bridge });
+  // In place of a page of its own when it couldn't be read.
   const retry = h("button", { type: "button", onclick: async () => {
     retry.disabled = true;
-    await load();
+    await Promise.all([load(), its(place.topic)?.read()]);
     retry.disabled = false;
-    if (data) title.focus({ preventScroll: true });
+    if (failed.hidden) title.focus({ preventScroll: true });
   } }, "Try again");
-  const failed = h("div", { class: "adminpage-failed", hidden: true }, h("p", { role: "status" }), retry);
+  const failed = h("div", { class: "adminpage-failed", hidden: true }, h("p", { role: "status" }, LOAD), retry);
   const main = h("main", { class: "adminpage-main" }, h("div", { class: "adminpage-in" },
-    up, h("div", { class: "adminpage-head" }, title, invite), failed, overview, everyone.box, someone.box, settings));
+    up, h("div", { class: "adminpage-head" }, title, invite, save), failed, overview, everyone.box, someone.box, reports.box, report.box, log.box, invites.box, asking.box, joinLink.box, newLink.box, profile.box, server.box, repair.box, settings));
   page.append(side, main);
 
   // No thread behind it, so no ctx.threadId: release notes are posted when
   // Admin's own chat is opened.
-  const refreshSettings = render({}, settings, { imports: { qrCanvas } });
+  render({}, settings, { imports: { qrCanvas }, own: OWN });
 
   const narrow = matchMedia(NARROW);
-  let place = null; // { topic, person }
+  let place = null; // { topic, id }: whose page, or which link or report
   let data = null;
+  let missed = false; // the last read failed
   let turn = 0;
+  // its: what a topic is drawn from, when that isn't data.
+  const its = (topic) => (topic === "invites" ? store : topic === "profile" || topic === "server" ? space : null);
 
   // load reads what Overview, People and the counts are made of. A refresh that
   // fails leaves what's there.
   async function load() {
     const mine = ++turn;
-    const [all, reports, asking, levels] = await Promise.all([bridge.people(), bridge.reports(), bridge.joinRequests(), bridge.levels().catch(() => null)]);
+    const [all, filed, knocks, levels] = await Promise.all([bridge.people(), bridge.reports(), bridge.joinRequests(), bridge.levels().catch(() => null)]);
     if (mine !== turn || !page.isConnected) return;
-    if (all && reports && asking) {
+    missed = !(all && filed && knocks);
+    if (!missed) {
       data = {
-        all, asking,
-        open: reports.filter((r) => r.status === "open"),
+        all, asking: knocks,
+        reports: filed,
         here: all.filter((p) => p.joined && !p.is_agent),
         // An invite whose link has run out can still be cancelled or sent again.
         waiting: all.filter((p) => !p.joined && !p.is_agent),
@@ -141,12 +166,20 @@ export function mount(page) {
         levelsOf: (id) => (levels || []).filter((l) => l.members.includes(id)).map((l) => l.name),
       };
     }
-    failed.firstChild.textContent = data ? "" : LOAD;
+    draw();
+    log.refresh();
+  }
+
+  function draw() {
     if (data) {
+      data.open = data.reports.filter((r) => r.status === "open");
       paintCounts();
       paintOverview(overview, data, { bridge });
       everyone.paint(data);
       someone.paint(data);
+      reports.paint(data);
+      report.paint(data);
+      paintLinks();
     }
     paint();
   }
@@ -164,23 +197,42 @@ export function mount(page) {
     count.levels.textContent = data.levels.length ? data.levels.length.toLocaleString() : "";
   };
 
+  const paintLinks = () => {
+    if (!data || !store.got) return;
+    for (const p of [invites, asking, joinLink, newLink]) p.paint(data);
+  };
+
+  const paintSpace = () => {
+    if (space.got) for (const p of [profile, server]) p.paint();
+  };
+
+  // part is the page within a topic, if one's open. onScreen is what's been
+  // looked at: one report or link isn't the list of what's waiting.
+  const parts = { people: () => someone, reports: (id) => (id === LOG ? log : report), invites: (id) => (id === ASKING ? asking : id === NEW ? newLink : joinLink), server: () => repair };
+  const part = () => (place.id ? parts[place.topic](place.id) : null);
+  const onScreen = () => (place && (!place.id || place.topic === "people" || place.id === ASKING) ? place.topic : "");
+
   const paint = () => {
     if (!place) return;
-    const { topic, person } = place;
-    if (person && someone.gone()) return openAdmin("people", true); // removed, or never here
+    const { topic } = place, one = part();
+    if (one && one.gone()) return openAdmin(topic, true); // removed, or never here
     const at = TOPICS.find((t) => t.id === topic);
     const list = narrow.matches && !topic;
-    const own = topic === "" || topic === "people"; // a page of its own, not the panel's
+    const own = OWN.includes(topic);
+    const from = its(topic); // the settings need nothing from data
+    const ready = one === repair || ((from === space || !!data) && (!from || !!from.got));
     page.dataset.topic = topic;
-    title.textContent = (person && someone.name()) || at.title;
-    up.href = person ? "#admin/people" : "#admin";
-    upTo.textContent = person ? "People" : "Admin";
-    up.classList.toggle("always", !!person);
-    invite.hidden = topic !== "people" || !!person || !data;
-    failed.hidden = !own || !failed.firstChild.textContent;
-    overview.hidden = topic !== "" || !data;
-    everyone.box.hidden = topic !== "people" || !!person || !data;
-    someone.box.hidden = !person || !data;
+    title.textContent = (one && one.name()) || at.title;
+    up.href = one ? "#admin/" + topic : "#admin";
+    upTo.textContent = one ? at.title : "Admin";
+    up.classList.toggle("always", !!one);
+    invite.hidden = !(topic === "people" || topic === "invites") || !!one || !ready;
+    save.hidden = topic !== "profile" || !ready;
+    failed.hidden = !own || one === log || ready || !((missed && from !== space) || (from && from.failed));
+    overview.hidden = topic !== "" || !ready;
+    for (const [on, p] of [["people", everyone], ["reports", reports], ["invites", invites], ["profile", profile], ["server", server]]) p.box.hidden = topic !== on || !!one || !ready;
+    for (const p of [someone, report, asking, joinLink, newLink, repair]) p.box.hidden = one !== p || !ready;
+    log.box.hidden = one !== log;
     settings.hidden = own;
     for (const a of links) {
       if (a.dataset.topic === topic && !list) a.setAttribute("aria-current", "page");
@@ -188,26 +240,38 @@ export function mount(page) {
     }
     for (const part of settings.querySelectorAll(".admin-root > *")) {
       part.hidden = part.dataset.topic !== topic;
-      const its = part.querySelector(":scope > h2");
-      if (its) its.hidden = its.textContent === at.title; // the page has just said it
+      const head = part.querySelector(":scope > h2");
+      if (head) head.hidden = head.textContent === at.title; // the page has just said it
     }
-    if (data) topicRead(topic);
+    if (data) topicRead(onScreen());
   };
   narrow.addEventListener("change", () => page.isConnected && paint());
   load();
 
   return {
     show: (to) => {
-      if (place && to.topic === place.topic && to.person === place.person) return;
+      if (place && to.topic === place.topic && to.id === place.id) return;
+      const from = its(to.topic);
+      const into = !!from && !(place && its(place.topic) === from);
       place = to;
-      someone.show(to.person); // nobody’s, on any other page
+      const one = part(); // nobody’s, and no report, on any other page
+      someone.show(one === someone ? to.id : "");
+      report.show(one === report ? to.id : "");
+      log.show(one === log);
+      joinLink.show(one === joinLink ? to.id : "");
+      asking.show();
+      newLink.show();
+      profile.show();
+      server.show();
+      repair.show(to.topic === "server" ? to.id : "");
+      if (into) from.read();
       paint();
       main.scrollTop = 0;
       (narrow.matches && !to.topic ? listTitle : title).focus({ preventScroll: true });
     },
-    topic: () => (place && place.topic) || "",
-    refresh: () => { refreshSettings(); load(); },
+    topic: onScreen,
+    refresh: () => { load(); if (place) its(place.topic)?.read(); },
     people: load,
-    seen: () => data && topicRead(place.topic),
+    seen: () => data && topicRead(onScreen()),
   };
 }

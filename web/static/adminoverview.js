@@ -14,7 +14,7 @@ export function needs({ open, asking }) {
   const names = asking.map((q) => q.intro && q.intro.name).filter(Boolean);
   return [head(NEEDS), rows([
     open.length > 0 && row({ href: "#admin/reports", title: reportCount(open.length), sub: aboutWho(open.map((r) => ({ id: r.reported_id, name: r.reported_name }))) }),
-    asking.length > 0 && row({ href: "#admin/invites", title: askingCount(asking.length), sub: names.length === asking.length && names.length < 4 ? nameList(names) : null }),
+    asking.length > 0 && row({ href: "#admin/invites/asking", title: askingCount(asking.length), sub: names.length === asking.length && names.length < 4 ? nameList(names) : null }),
   ])];
 }
 

@@ -274,5 +274,4 @@ export function joinLinksSection({ bridge, N, section, statusLine, flash }) {
     paintMode();
   };
   paintJoinLinks();
-  return paintJoinLinks;
 }

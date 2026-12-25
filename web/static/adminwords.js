@@ -30,6 +30,17 @@ function daysAgo(ts, now) {
   return Math.max(0, day(now) - day(ts * 1000));
 }
 
+// dayOf: "today", "yesterday", "Tuesday", then the date.
+export function dayOf(ts, now) {
+  const n = daysAgo(ts, now), d = new Date(ts * 1000);
+  return n === 0 ? "today" : n === 1 ? "yesterday" : n < 7 ? d.toLocaleDateString([], { weekday: "long" }) : dateOf(ts, now);
+}
+// dateOf has the year only when it isn't this one.
+export function dateOf(ts, now) {
+  const d = new Date(ts * 1000);
+  return d.toLocaleDateString([], { day: "numeric", month: "long", ...(d.getFullYear() !== new Date(now).getFullYear() && { year: "numeric" }) });
+}
+
 export function invitedAgo(ts, now = Date.now()) {
   const n = daysAgo(ts, now);
   return n === 0 ? "Invited today" : n === 1 ? "Invited yesterday" : `Invited ${n.toLocaleString()} days ago`;
@@ -43,10 +54,7 @@ export function cameBy(p) {
   return p.invitedByName ? "Invited by " + p.invitedByName : "";
 }
 export function joinedLine(p, now = Date.now()) {
-  const n = daysAgo(p.joined_at, now), d = new Date(p.joined_at * 1000);
-  const when = n === 0 ? "today" : n === 1 ? "yesterday"
-    : d.toLocaleDateString([], n < 7 ? { weekday: "long" } : { day: "numeric", month: "long", ...(d.getFullYear() !== new Date(now).getFullYear() && { year: "numeric" }) });
-  const how = cameBy(p);
+  const how = cameBy(p), when = dayOf(p.joined_at, now);
   return how ? `${how}, ${when}` : when[0].toUpperCase() + when.slice(1);
 }
 

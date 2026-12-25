@@ -18,6 +18,13 @@ export const styles = `
 .adminrow > .adminrow-tag { flex: none; padding: 2px 10px; border-radius: 99px; background: var(--bubble-them); font-size: 13px; }
 .adminrow > i { display: contents; }
 .adminrow > i svg { flex: none; width: 18px; height: 18px; color: var(--muted); transform: rotate(180deg); }
+.adminpage .adminpick { flex-wrap: wrap; }
+.adminpick > .adminrow-text { flex: 1 1 130px; }
+.adminpage .adminpick select { flex: none; width: auto; max-width: 100%; min-height: 40px; font-size: 15px; }
+.adminpage .adminrow.adminswitch { cursor: pointer; }
+.adminpage .adminswitch:has(:focus-visible) { outline: 2px solid var(--ink); outline-offset: -3px; }
+.adminform > label { display: block; margin: 0 4px 6px; font-size: 15px; font-weight: 600; }
+.adminpage .adminform > :is(input, textarea) { display: block; width: 100%; box-sizing: border-box; margin: 0 0 20px; font-size: 16px; }
 .adminpage h2.adminhead { margin: 0 4px 8px; font-size: 15px; font-weight: 600; }
 .adminpage .adminnote { margin: 0 4px 24px; font-size: 15px; line-height: 1.45; color: var(--muted); }
 .adminask { padding: 16px; line-height: 1.45; }
@@ -40,6 +47,14 @@ export function row({ key, href, onclick, face, title, sub, end, tag, danger }) 
   const attrs = { class: "adminrow" + (danger ? " danger" : ""), "data-key": key || href };
   return h("li", null, href ? h("a", { ...attrs, href }, inside) : onclick ? h("button", { ...attrs, type: "button", onclick }, inside) : h("div", attrs, inside));
 }
+// pick is a line with a list to choose from: [value, its words, can't be chosen].
+export const pick = (key, title, sub, choices, now, onchange) => h("li", null, h("label", { class: "adminrow adminpick" },
+  h("span", { class: "adminrow-text" }, title, sub && h("small", null, sub)),
+  h("select", { "data-key": key, onchange }, choices.map(([v, words, off]) => h("option", { value: String(v), selected: v === now, disabled: !!off }, words)))));
+// switchRow is a line that's a switch. input is the checkbox, made and kept by
+// whoever asks.
+export const switchRow = (input, title, sub) => h("li", null, h("label", { class: "adminrow adminswitch" },
+  h("span", { class: "adminrow-text" }, title, sub && h("small", null, sub)), h("span", { class: "admin-switch" }, input, h("span", { class: "knob" }))));
 export const rows = (items) => h("ul", { class: "adminrows" }, items);
 export const head = (text) => h("h2", { class: "adminhead" }, text);
 
@@ -59,10 +74,49 @@ export function avatarFace({ name, photo }, big) {
   return el;
 }
 
+// Admin's pages are drawn again whenever something happens in the space, and a
+// row that's replaced between the press and the release never gets the click. So
+// while something is being pressed the drawing waits. The click ends that, or
+// the release when no click comes after it, and LONGEST does when neither is
+// heard of: a release outside the window may not be.
+const LONGEST = 5000, NO_CLICK = 300; // ms
+let pressed = 0; // the timer that will end it
+const waiting = new Map(); // a box → what to put in it, and what was there then
+
+function press() {
+  clearTimeout(pressed);
+  pressed = setTimeout(over, LONGEST);
+}
+function release() {
+  if (!pressed) return;
+  clearTimeout(pressed);
+  pressed = setTimeout(over, NO_CLICK);
+}
+function over() {
+  clearTimeout(pressed);
+  pressed = 0;
+  const all = [...waiting];
+  waiting.clear();
+  // Not over something that has been put there since, such as a question.
+  for (const [box, { was, children }] of all) if (box.firstChild === was) repaint(box, ...children);
+}
+addEventListener("pointerdown", (e) => e.button === 0 && press(), true);
+addEventListener("keydown", (e) => e.key === " " && !e.repeat && e.target.closest("button") && press(), true);
+for (const type of ["pointerup", "pointercancel", "keyup"]) addEventListener(type, release, true);
+// What the click itself does is drawn at once, and the rest after it.
+addEventListener("click", () => {
+  if (!pressed) return;
+  clearTimeout(pressed);
+  pressed = 0;
+  setTimeout(() => pressed || over());
+}, true);
+
 // repaint replaces what's in a box, and puts the focus back on the same row. A
 // box that would look the same is left alone: a sheet that's open may be about
 // to give the focus back to something in it.
 export function repaint(box, ...children) {
+  if (pressed && box.firstChild) return void waiting.set(box, { was: box.firstChild, children });
+  waiting.delete(box);
   const next = document.createElement("div");
   next.append(...children.flat(Infinity).filter(Boolean));
   if (next.innerHTML === box.innerHTML) return;

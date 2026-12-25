@@ -371,6 +371,10 @@ Frontend module layout:
 - 🤖 `turnedaway.js` — a space that no longer accepts this browser: how we know
   (only its own "not a member"), and the line that says so. Browser suite:
   `test/turned-away.browser.mjs`. `closedbar.js` puts it in the composer's place.
+- 🤖 `comeback.js` — loading again after a dropped connection (the page, the open
+  chat, or a part that's missing), and the check for a newer version. The waiting
+  is inline in `web/pages/index.html`, for when no script arrived. Browser suite:
+  `test/dropped.browser.mjs`.
 - 🤖 `deeplinks.js` — what the address or a tapped notification asked for (a chat,
   a link to a message, a release note), and going there.
 - 🤖 `adminnotes.js` — release notes posted into Admin's Chat view: which, and only
@@ -389,6 +393,27 @@ Frontend module layout:
   `adminrows.js`, and what they ask the server in `peoplebridge.js`, which opens
   the sealed names in the admin's own browser. `invitelink.js` is the sheet with
   a new invite's link. Browser suite: `test/admin-people.browser.mjs`.
+- 🤖 `adminlinkspage.js` — Admin's Invites and links: who's asking to join
+  (`#admin/invites/asking`), the join links with a page each, and a new one
+  (`#admin/invites/new`). Words in `adminlinkwords.js` (pure, tested). Browser
+  suite: `test/admin-invites.browser.mjs`.
+- 🤖 `adminreportspage.js` — Admin's Reports: the open and closed lists, a page for
+  each report (`#admin/reports/<id>`) and what admins have done
+  (`#admin/reports/log`). Words in `adminreportwords.js` (pure, tested). A question
+  is asked where the buttons were (`adminask.js`, People's too), and a half-written
+  warning outlasts a new report. Admin's own chat, and the iPhone and Mac apps,
+  still show `adminpanel-reports.js`. Browser suite: `test/admin-reports.browser.mjs`.
+- 🤖 `adminprofilepage.js` + `adminserverpage.js` — Admin's Name and photo (the
+  contact, the invitation as it's written, sealing it all) and Server (updates, a
+  test notification, and `#admin/server/repair` for names and photos nobody can
+  open). Words and rules in `adminspacewords.js` (pure, tested); what they read and
+  save is in `settingsbridge.js`, split out of `shell.js` and used by the old panel
+  and the setup conversation too. Browser suite: `test/admin-settings.browser.mjs`.
+- 🤖 `sealedbranding.js` — the space's name, description, photo and contact, sealed
+  or not (`docs/no-plaintext.md`), for everything that reads or changes them. Any
+  admin can seal, unseal or change them, so each change starts from a fresh read
+  and says which blob it was made from (`brandingMoved` in
+  `internal/messenger/branding.go`). Two-browser suite: `test/admin-sealing.browser.mjs`.
 - 🤖 `signout.js` — what someone is asked before signing out of a space: saved,
   the only device, or neither (rules pure, tested).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier
