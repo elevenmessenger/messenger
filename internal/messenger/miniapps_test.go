@@ -439,21 +439,20 @@ func TestEphemeralRelayNotStored(t *testing.T) {
 	if err := connA.Write(ctx, websocket.MessageText, []byte(`{"type":"msg","thread_id":"`+tid+`","blob":"eph-blob","ephemeral":true}`)); err != nil {
 		t.Fatalf("ephemeral write: %v", err)
 	}
-	// B first drains the warmup broadcast, then gets the ephemeral frame.
+	// B gets the warmup first, and any number of presence frames around it, so
+	// this reads until the ephemeral frame comes or ctx runs out.
 	var got wsOut
-	for i := 0; i < 3; i++ {
+	for !got.Ephemeral {
 		_, data, err := connB.Read(ctx)
 		if err != nil {
-			t.Fatalf("B read: %v", err)
+			t.Fatalf("B never got the ephemeral frame: %v", err)
 		}
+		got = wsOut{} // nothing carries over from the frame before
 		if err := json.Unmarshal(data, &got); err != nil {
 			t.Fatalf("B unmarshal: %v", err)
 		}
-		if got.Ephemeral {
-			break
-		}
 	}
-	if !got.Ephemeral || got.Blob != "eph-blob" || got.ID != 0 {
+	if got.Blob != "eph-blob" || got.ID != 0 {
 		t.Fatalf("ephemeral frame: %+v", got)
 	}
 	// Only the warmup message was stored — the ephemeral one left no trace.
