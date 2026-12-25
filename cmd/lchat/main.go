@@ -21,6 +21,7 @@ import (
 	"lchat/internal/links"
 	"lchat/internal/messenger"
 	"lchat/internal/release"
+	"lchat/internal/setupinvite"
 	"lchat/internal/tunnel"
 )
 
@@ -118,6 +119,9 @@ func main() {
 			return
 		case "admin-link":
 			fleet.RunAdminLink(os.Args[2:])
+			return
+		case "admin-invite":
+			setupinvite.RunCmd(os.Args[2:])
 			return
 		case "setup-invite":
 			fleet.RunSetupInvite(os.Args[2:])
