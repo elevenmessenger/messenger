@@ -69,12 +69,15 @@ export async function browse(member, { at = "", name = "Sam", size = { width: 12
   await who.load(at);
   return who;
 }
-// report: a member's report about somebody, sealed to this admin.
-export async function report(admin, words, { from, about } = {}) {
+// report: a member's report about somebody, sealed to this admin. Its id.
+// thread is the chat it's about, more is anything else in what was sent.
+export async function report(admin, words, { from, about, thread = "", more } = {}) {
   from ||= await member({ role: "member" });
   about ||= await member({ role: "member" });
-  const content = { v: 1, category: "spam", text: words, reported: { uid: about.id, name: "Finn" }, threadName: "" };
-  await post("/api/reports", { token: from.token, reported_id: about.id, thread_id: "", blobs: [{ admin_id: admin.id, blob: await C.sealForPub(admin.kp.publicKey, content) }] });
+  const content = { v: 1, category: "spam", text: words, reported: { uid: about.id, name: "Finn" }, threadName: "", ...more };
+  const { id } = await post("/api/reports", { token: from.token, reported_id: about.id, thread_id: thread, blobs: [{ admin_id: admin.id, blob: await C.sealForPub(admin.kp.publicKey, content) }] });
+  assert.ok(id, "the report was taken");
+  return id;
 }
 
 export const title = (page) => page.evaluate(() => [...document.querySelectorAll(".adminpage h1")].filter((x) => x.offsetParent).map((x) => x.textContent).at(-1) || null);

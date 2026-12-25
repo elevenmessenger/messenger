@@ -218,12 +218,8 @@ export function reportsSection({ bridge, section, statusLine, flash, fitHeight }
     return box;
   };
 
-  // 🤖 byItself: nobody here asked for it, a report has just come in. Not while
-  // someone is halfway through a warning (asked once the answer is here, as it
-  // may have been started meanwhile): sending it paints them all anyway.
-  const paintReports = async (byItself) => {
+  const paintReports = async () => {
     const reports = await bridge.reports();
-    if (byItself && repList.querySelector(".admin-report-detail > *")) return;
     repList.textContent = "";
     if (reports === null) {
       flash(repStatus, "Couldn't load reports.");
@@ -311,9 +307,4 @@ export function reportsSection({ bridge, section, statusLine, flash, fitHeight }
   };
   paintAudit(false);
   repaintAudit = () => paintAudit(false);
-
-  return () => {
-    paintReports(true);
-    repaintAudit();
-  };
 }

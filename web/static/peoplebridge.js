@@ -10,7 +10,7 @@ import { decrypt, openSealed } from "/static/crypto.js";
 import { avatarFor } from "/static/avatars.js";
 import { existingDM, openOrCreateDM } from "/static/lazysurfaces.js"; // fetched on first use
 import { rosterLabel } from "/static/rosterui.js";
-import { session, roster, myUserId, nicknames, instanceKey, tiers, threadName } from "/static/shellstate.js";
+import { session, roster, myUserId, nicknames, instanceKey, tiers, threads, threadName } from "/static/shellstate.js";
 import { verbs } from "/static/shellverbs.js";
 import { displayNameFor } from "/static/ui.js";
 
@@ -122,7 +122,7 @@ export const peopleBridge = {
   // The levels, and who's in each.
   levels: async () => {
     await verbs.loadTiers();
-    return tiers.map((t) => ({ name: t.name, members: t.members || [] }));
+    return tiers.map((t) => ({ id: t.id, name: t.name, members: t.members || [] }));
   },
   // Reports and the audit log (issue #578). The Admin app is pure UI;
   // everything key- or name-shaped happens here. Each report's content is
@@ -138,6 +138,11 @@ export const peopleBridge = {
         rep.reported_name = nameOf(rep.reported_id, "A former member");
         rep.resolved_name = rep.resolved_by ? nameOf(rep.resolved_by, "an admin") : "";
         rep.thread_name = rep.thread_id ? threadName[rep.thread_id] || "" : "";
+        // The chat it's about, when it's a group this admin is in too: only
+        // someone in a group can take somebody else out of it.
+        const group = threads.find((t) => t.id === rep.thread_id && t.kind === "group");
+        rep.group_name = group ? threadName[group.id] || "" : "";
+        rep.in_group = !!group && (group.members || []).includes(rep.reported_id);
         rep.invited_by_name = rep.invited_by ? nameOf(rep.invited_by, "a former member") : "";
         rep.reported_gone = !isHere(rep.reported_id);
         if (rep.blob && session.userPriv) {
