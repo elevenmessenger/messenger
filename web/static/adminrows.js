@@ -74,10 +74,49 @@ export function avatarFace({ name, photo }, big) {
   return el;
 }
 
+// Admin's pages are drawn again whenever something happens in the space, and a
+// row that's replaced between the press and the release never gets the click. So
+// while something is being pressed the drawing waits. The click ends that, or
+// the release when no click comes after it, and LONGEST does when neither is
+// heard of: a release outside the window may not be.
+const LONGEST = 5000, NO_CLICK = 300; // ms
+let pressed = 0; // the timer that will end it
+const waiting = new Map(); // a box → what to put in it, and what was there then
+
+function press() {
+  clearTimeout(pressed);
+  pressed = setTimeout(over, LONGEST);
+}
+function release() {
+  if (!pressed) return;
+  clearTimeout(pressed);
+  pressed = setTimeout(over, NO_CLICK);
+}
+function over() {
+  clearTimeout(pressed);
+  pressed = 0;
+  const all = [...waiting];
+  waiting.clear();
+  // Not over something that has been put there since, such as a question.
+  for (const [box, { was, children }] of all) if (box.firstChild === was) repaint(box, ...children);
+}
+addEventListener("pointerdown", (e) => e.button === 0 && press(), true);
+addEventListener("keydown", (e) => e.key === " " && !e.repeat && e.target.closest("button") && press(), true);
+for (const type of ["pointerup", "pointercancel", "keyup"]) addEventListener(type, release, true);
+// What the click itself does is drawn at once, and the rest after it.
+addEventListener("click", () => {
+  if (!pressed) return;
+  clearTimeout(pressed);
+  pressed = 0;
+  setTimeout(() => pressed || over());
+}, true);
+
 // repaint replaces what's in a box, and puts the focus back on the same row. A
 // box that would look the same is left alone: a sheet that's open may be about
 // to give the focus back to something in it.
 export function repaint(box, ...children) {
+  if (pressed && box.firstChild) return void waiting.set(box, { was: box.firstChild, children });
+  waiting.delete(box);
   const next = document.createElement("div");
   next.append(...children.flat(Infinity).filter(Boolean));
   if (next.innerHTML === box.innerHTML) return;

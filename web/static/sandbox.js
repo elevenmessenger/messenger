@@ -925,9 +925,7 @@ export async function loadMemberApps({ token, instanceKey, authorName }) {
           }
         }),
       );
-      for (const item of opened) {
-        if (!item) continue;
-        const { entry, doc } = item;
+      for (const { entry, doc } of opened.filter(Boolean)) {
         const res = registerMemberApp({
           id: entry.id,
           manifest: doc && doc.manifest,
@@ -938,6 +936,7 @@ export async function loadMemberApps({ token, instanceKey, authorName }) {
       }
     } catch (e) {
       console.error("member apps skipped:", e);
+      return false; // comeback.js asks again
     } finally {
       loadInflight = null;
     }
