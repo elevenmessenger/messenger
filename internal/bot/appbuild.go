@@ -737,7 +737,6 @@ func (r *Runtime) generateApp(req appBuildReq, prevSource string) (string, []str
 			req.Name, req.Title, req.Glyph, prevSource, req.Spec)
 	}
 	msgs := []anthMessage{{Role: "user", Content: ask}}
-
 	for try := 1; ; try++ {
 		// Stream this one: it's the long call (large max_tokens + thinking) that a
 		// non-streamed request lets sit idle until an intermediary cuts it
