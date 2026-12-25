@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"lchat/internal/client"
 	"lchat/internal/e2ee"
 )
 
@@ -121,6 +121,7 @@ type Runtime struct {
 	Watches  bool
 	saved    map[string]int64 // what's on disk; nil when nothing ever was
 	resuming bool             // this process hasn't caught up yet
+	unsent   map[int64]Reply  // written, but the space couldn't take them; by what they answer
 
 	// charterRuns records when each charter last ran — the duplicate-tick
 	// guard for the connect-time catch-up arm (see charterTick). Frame
@@ -280,12 +281,13 @@ func (r *Runtime) Run(ctx context.Context) error {
 	// markTransport stamps every REST call with SidecarHeader (sidecarmark.go)
 	// so a hibernating instance's router can exclude bot traffic from its idle
 	// clock; a non-hibernating instance ignores it.
-	r.client = &http.Client{Timeout: 30 * time.Second, Transport: markTransport{}}
+	r.client = client.WithToken(&http.Client{Timeout: 30 * time.Second, Transport: markTransport{}}, r.Base, r.Session.Token)
 	r.keys = map[string]threadEntry{}
 	r.cursors = map[string]int64{}
 	r.agents = map[string]bool{}
 	r.muted = map[string]time.Time{}
 	r.flows = map[string]int64{}
+	r.unsent = map[int64]Reply{}
 	r.loadSeen()
 	r.charterRuns = map[string]time.Time{}
 	r.charterFails = map[string]int{}
@@ -342,7 +344,8 @@ func (r *Runtime) connectOnce(ctx context.Context) error {
 	wsBase := strings.Replace(r.Base, "http", "ws", 1)
 	// The WebSocket carries the sidecar marker too — it's the long-lived
 	// connection the activity exclusion exists for (sidecarmark.go).
-	conn, _, err := websocket.Dial(ctx, wsBase+"/ws?token="+url.QueryEscape(r.Session.Token), &websocket.DialOptions{
+	conn, _, err := websocket.Dial(ctx, wsBase+"/ws?"+client.TokenHere, &websocket.DialOptions{
+		HTTPClient: client.WithToken(&http.Client{}, r.Base, r.Session.Token),
 		HTTPHeader: http.Header{SidecarHeader: []string{"1"}},
 	})
 	if err != nil {
@@ -352,8 +355,8 @@ func (r *Runtime) connectOnce(ctx context.Context) error {
 	// The server caps blobs at 64K; the library's 32K default would kill the
 	// socket on the first big message.
 	conn.SetReadLimit(256 * 1024)
-	r.conn = conn
-	defer func() { r.conn = nil }()
+	r.setConn(conn)
+	defer r.setConn(nil)
 
 	// Same setup as the Node runtime's ws.on("open"): pull console config,
 	// learn the roster's bots, unwrap thread keys, declare what we are, then
@@ -381,7 +384,9 @@ func (r *Runtime) connectOnce(ctx context.Context) error {
 		}
 	}()
 
-	r.catchUp()
+	if !r.catchUp() {
+		return errOwed
+	}
 	// The charter host reconciles member-bot alarms on every connect (and
 	// keeps reconciling on a slow tick — see Run) so a tick lost to a crash
 	// between delivery and re-arm heals itself.
@@ -398,7 +403,9 @@ func (r *Runtime) connectOnce(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		r.onFrame(data)
+		if !r.onFrame(data) {
+			return errOwed
+		}
 	}
 }
 
@@ -411,21 +418,22 @@ type wsFrame struct {
 	Ephemeral bool   `json:"ephemeral"`
 }
 
-func (r *Runtime) onFrame(data []byte) {
+// onFrame is false when a message is still owed an answer.
+func (r *Runtime) onFrame(data []byte) bool {
 	var f wsFrame
 	if json.Unmarshal(data, &f) != nil {
-		return
+		return true
 	}
 	if f.Type == "instance_key_nudge" {
 		r.onKeyNudge(f.UserID) // keygrant.go
-		return
+		return true
 	}
 	// Ignore reactions/edits/deletes/typing, and — crucially — ephemeral frames:
 	// relay-only presence traffic (typing beats, live cursors) arrives as
 	// type:"msg" with no id, so the type check alone would let it through and a
 	// DM bot would answer every beat.
 	if f.Type != "msg" || f.ThreadID == "" || f.Ephemeral {
-		return
+		return true
 	}
 	if _, ok := r.keys[f.ThreadID]; !ok {
 		r.loadThreads() // a thread we were just added to
@@ -438,7 +446,7 @@ func (r *Runtime) onFrame(data []byte) {
 			r.cursors[f.ThreadID] = f.ID - 1
 		}
 	}
-	r.processMsg(f.ThreadID, received{id: f.ID, at: time.Now()}, f.Blob)
+	return r.processMsg(f.ThreadID, received{id: f.ID, at: time.Now()}, f.Blob)
 }
 
 // chatPayload is the decrypted message shape the runtime cares about. Typed
@@ -505,14 +513,17 @@ func (r *Runtime) processMsg(threadID string, m received, blob string) bool {
 	if m.late {
 		tc.asOf = m.id
 	}
-	triggered := r.triggered(tc, p.Text, p.UID)
-	rep, ok := r.Handler(tc, Incoming{
-		ThreadID:  threadID,
-		Kind:      entry.kind,
-		Sender:    p.Name,
-		Text:      p.Text,
-		Triggered: triggered,
-	})
+	rep, ok := r.unsent[m.id] // written already, for a space that couldn't take it
+	triggered := ok || r.triggered(tc, p.Text, p.UID)
+	if !ok {
+		rep, ok = r.Handler(tc, Incoming{
+			ThreadID:  threadID,
+			Kind:      entry.kind,
+			Sender:    p.Name,
+			Text:      p.Text,
+			Triggered: triggered,
+		})
+	}
 	if ok && !r.answer(threadID, entry.key, m, rep) {
 		r.cursors[threadID] = m.id - 1
 		return false
@@ -688,7 +699,7 @@ func (r *Runtime) postText(threadID string, key []byte, payload map[string]any) 
 	var m struct {
 		ID int64 `json:"id"`
 	}
-	if err := r.postJSON("/api/messages?token="+url.QueryEscape(r.Session.Token), body, &m); err != nil {
+	if err := r.postJSON("/api/messages?"+client.TokenHere, body, &m); err != nil {
 		return 0, err
 	}
 	return m.ID, nil
@@ -978,114 +989,6 @@ func (r *Runtime) renameCharterThread(threadID, title string) {
 	}, nil); err != nil {
 		r.logf("bot rename %s: %v", threadID, err)
 	}
-}
-
-func (r *Runtime) post(path string, body any, out any) error {
-	data, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	resp, err := r.client.Post(r.Base+path, "application/json", strings.NewReader(string(data)))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
-	}
-	if out == nil {
-		return nil
-	}
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-// put sends a JSON PUT (the member-bots deploy endpoint).
-func (r *Runtime) put(path string, body any) error {
-	data, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequest(http.MethodPut, r.Base+path, strings.NewReader(string(data)))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
-	}
-	return nil
-}
-
-// del sends a DELETE (the path carries its own ?token=… auth).
-func (r *Runtime) del(path string) error {
-	req, err := http.NewRequest(http.MethodDelete, r.Base+path, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return err
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
-	}
-	return nil
-}
-
-func (r *Runtime) get(path string, out any) error {
-	sep := "?"
-	if strings.Contains(path, "?") {
-		sep = "&"
-	}
-	resp, err := r.client.Get(r.Base + path + sep + "token=" + url.QueryEscape(r.Session.Token))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
-	}
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-// postJSON POSTs a JSON body to an instance endpoint and decodes the response
-// into out (nil to ignore it). The path must carry its own auth (?token=…).
-func (r *Runtime) postJSON(path string, body []byte, out any) error {
-	resp, err := r.client.Post(r.Base+path, "application/json", strings.NewReader(string(body)))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return &serverError{path, resp.StatusCode}
-	}
-	if out == nil {
-		return nil
-	}
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-// getText fetches a plain-text (ungated) endpoint — the authoring guide.
-func (r *Runtime) getText(path string) (string, error) {
-	resp, err := r.client.Get(r.Base + path)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%s: server %d", path, resp.StatusCode)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
 }
 
 func (r *Runtime) logf(format string, args ...any) {

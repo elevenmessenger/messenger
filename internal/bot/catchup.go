@@ -12,6 +12,10 @@ package bot
 //   - An answer carries, inside its encrypted payload, the id of what it answers.
 //     So a stop after posting and before saving shows in the thread itself.
 //
+// An answer the space can't take is kept, and the connection ended: connecting
+// again, with its waits, is how it's tried again. Carrying on would lose it, as
+// the next message moves the thread past it.
+//
 // A reply that failed, because the model or its key did, counts as dealt with.
 // Otherwise the first good key would set off answers to everything said since.
 //
@@ -22,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"time"
@@ -36,7 +41,11 @@ const (
 	catchUpTotal  = 10               // answers altogether, each time it connects
 	catchUpWindow = 200              // how far back it looks, the most the server gives
 	flowFloor     = 15 * time.Minute // how long a scripted flow can keep the floor
+	tooFastPause  = 3 * time.Second  // after the space says it's posting too fast
 )
+
+// errOwed ends a connection on which an answer couldn't be posted.
+var errOwed = errors.New("an answer couldn't be posted")
 
 // received is one message being dealt with.
 type received struct {
@@ -158,8 +167,9 @@ func (r *Runtime) saveSeen() {
 	r.saved = ids
 }
 
-// catchUp deals with what arrived while the bot was away.
-func (r *Runtime) catchUp() {
+// catchUp deals with what arrived while the bot was away. False means an answer
+// is still owed.
+func (r *Runtime) catchUp() bool {
 	restart := r.resuming
 	gaps := map[string][]missedMsg{}
 	for threadID, entry := range r.keys {
@@ -173,18 +183,20 @@ func (r *Runtime) catchUp() {
 			_, _ = r.listCharters(key)
 		}
 	}
-	chosen := r.toAnswer(gaps, time.Now())
+	chosen, all := r.toAnswer(gaps, time.Now()), true
 	for threadID, msgs := range gaps {
 		for _, m := range msgs {
 			if !r.catch(threadID, m, chosen[m.id], restart) {
-				break // it couldn't be posted: from here, next time
+				all = false
+				break // from here, next time
 			}
 		}
 	}
-	if len(r.keys) > 0 {
+	if len(r.keys) > 0 && all {
 		r.resuming = false
 	}
 	r.saveSeen()
+	return all
 }
 
 // missed reads a thread's recent messages, oldest first, if there's one newer
@@ -300,6 +312,7 @@ func (r *Runtime) catch(threadID string, m missedMsg, answer, restart bool) bool
 	if answer {
 		return r.processMsg(threadID, m.received, m.blob)
 	}
+	delete(r.unsent, m.id)
 	r.cursors[threadID] = m.id
 	return true
 }
@@ -310,8 +323,8 @@ func (r *Runtime) answered(threadID string, key []byte, id int64) bool {
 	return answeredIn(r.missed(threadID, key, 0), "")[id]
 }
 
-// answer posts the reply to a message. False means the space couldn't be
-// reached, so the message is still owed one.
+// answer posts the reply to a message. False means the space couldn't take it,
+// so the message is still owed one.
 func (r *Runtime) answer(threadID string, key []byte, m received, rep Reply) bool {
 	payload := r.replyPayload(rep)
 	if payload == nil {
@@ -319,21 +332,23 @@ func (r *Runtime) answer(threadID string, key []byte, m received, rep Reply) boo
 	}
 	payload["answers"] = m.id
 	_, err := r.postText(threadID, key, payload)
+	var said *serverError
+	if errors.As(err, &said) && said.code == http.StatusTooManyRequests {
+		time.Sleep(tooFastPause)
+		_, err = r.postText(threadID, key, payload)
+	}
 	if err == nil {
+		delete(r.unsent, m.id)
 		return true
 	}
 	r.logf("send reply: %v", err)
-	var said *serverError
-	return errors.As(err, &said) && said.code < 500 // refused: a closed chat, or sending too fast
+	if said = nil; errors.As(err, &said) && said.code < 500 && said.code != http.StatusTooManyRequests {
+		delete(r.unsent, m.id)
+		return true // refused, as in a chat that's been closed: asking again won't help
+	}
+	r.unsent[m.id] = rep
+	return false
 }
-
-// serverError is an answer from the space that wasn't a yes.
-type serverError struct {
-	path string
-	code int
-}
-
-func (e *serverError) Error() string { return fmt.Sprintf("%s: server %d", e.path, e.code) }
 
 // asOf is a thread as it was when message id was written, with this bot's
 // answers next to what they answer. Several questions from one gap would

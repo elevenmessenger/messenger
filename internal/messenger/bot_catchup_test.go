@@ -58,7 +58,8 @@ type botRig struct {
 	// onAsk and onPost, when set, are called before the model answers and after
 	// the space has stored what the bot posted.
 	onAsk, onPost func()
-	down          bool // the space can't take messages
+	refuse        int       // what the space answers to a message, when it won't take one
+	log           lockedLog // what its bots have logged
 
 	model, front *httptest.Server
 }
@@ -104,10 +105,10 @@ func newBotRig(t *testing.T) *botRig {
 			return
 		}
 		b.mu.Lock()
-		down, after := b.down, b.onPost
+		refuse, after := b.refuse, b.onPost
 		b.mu.Unlock()
-		if down {
-			w.WriteHeader(http.StatusBadGateway)
+		if refuse != 0 {
+			w.WriteHeader(refuse)
 			return
 		}
 		if after == nil {
@@ -117,9 +118,27 @@ func newBotRig(t *testing.T) *botRig {
 		proxy.ServeHTTP(httptest.NewRecorder(), r)
 		after()
 	}))
-	t.Cleanup(func() { b.stop(); b.front.Close() })
+	t.Cleanup(func() {
+		b.stop()
+		b.front.Close()
+		if t.Failed() {
+			t.Logf("its bots' log:\n%s", b.log.String())
+		}
+	})
 	return b
 }
+
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+func (l *lockedLog) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.buf.String() }
 
 func (b *botRig) set(f func()) { b.mu.Lock(); defer b.mu.Unlock(); f() }
 
@@ -142,8 +161,7 @@ func (b *botRig) launch() <-chan bool {
 	if b.charters {
 		cmd.Env = append(cmd.Env, "CATCHUP_CHARTERS=1")
 	}
-	var log bytes.Buffer
-	cmd.Stderr = &log
+	cmd.Stderr = &b.log
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		b.t.Fatal(err)
@@ -161,11 +179,6 @@ func (b *botRig) launch() <-chan bool {
 		}
 		ready <- false
 	}()
-	b.t.Cleanup(func() {
-		if b.t.Failed() {
-			b.t.Logf("a bot's log:\n%s", log.String())
-		}
-	})
 	return ready
 }
 
@@ -295,19 +308,116 @@ func TestBotStoppedBetweenPostingAndSaving(t *testing.T) {
 	b.want("not twice", dm, dk, re+"just once", re+"next")
 }
 
-// The space can't take the answer, and the connection drops: it's still owed.
+// asks waits until the model has been asked n times, and checks it's no more.
+func (b *botRig) asks(n int) {
+	b.t.Helper()
+	count := func() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.asked) }
+	waitFor(b.t, fmt.Sprintf("asked %d times", n), func() bool { return count() >= n })
+	if got := count(); got != n {
+		b.t.Fatalf("the model was asked %d times, want %d", got, n)
+	}
+}
+
+// The space can't take an answer for a while, and the socket stays up. It's
+// posted once it can be, before the answer to whatever was said next, and it
+// isn't written again.
 func TestBotAnswersOnceTheSpaceIsBack(t *testing.T) {
+	for _, code := range []int{http.StatusBadGateway, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			b := newBotRig(t)
+			dm, dk := b.chat("dm")
+			b.start()
+			b.set(func() { b.refuse = code })
+			b.say(dm, dk, "first?")
+			b.asks(1)
+			time.Sleep(2500 * time.Millisecond) // long enough to have tried again
+			b.asks(1)
+			b.set(func() { b.refuse = 0 })
+			b.say(dm, dk, "second?")
+			b.want("both", dm, dk, re+"first?", re+"second?")
+			b.asks(2)
+			b.stop()
+			b.start()
+			b.say(dm, dk, "third?")
+			b.want("once each", dm, dk, re+"first?", re+"second?", re+"third?")
+			b.asks(3)
+			if log := b.log.String(); code >= 500 && !strings.Contains(log, "server 502") || strings.Contains(log, b.eleven.Token) {
+				t.Error("the log should say it was refused, without its token")
+			}
+		})
+	}
+}
+
+// Still owed when it's stopped, too.
+func TestBotStoppedWhileTheSpaceIsAway(t *testing.T) {
 	b := newBotRig(t)
 	dm, dk := b.chat("dm")
 	b.start()
-	b.set(func() { b.down = true })
+	b.set(func() { b.refuse = http.StatusBadGateway })
 	b.say(dm, dk, "are you there?")
-	waitFor(t, "asked", func() bool { b.mu.Lock(); defer b.mu.Unlock(); return len(b.asked) == 1 })
+	b.asks(1)
 	time.Sleep(300 * time.Millisecond)
-	b.set(func() { b.down = false })
 	b.stop()
+	b.set(func() { b.refuse = 0 })
 	b.start()
 	b.want("answered", dm, dk, re+"are you there?")
+}
+
+// An answer is stored, and the space's "yes" never gets back to the bot.
+func TestBotPostsOnceWhenTheReplyIsLost(t *testing.T) {
+	b := newBotRig(t)
+	dm, dk := b.chat("dm")
+	b.start()
+	b.set(func() { b.onPost = func() {} })
+	b.say(dm, dk, "first?")
+	b.want("posted", dm, dk, re+"first?")
+	b.set(func() { b.onPost = nil })
+	b.say(dm, dk, "second?")
+	b.want("once each", dm, dk, re+"first?", re+"second?")
+	time.Sleep(1500 * time.Millisecond)
+	b.want("still once each", dm, dk, re+"first?", re+"second?")
+	b.asks(2)
+}
+
+// More arrives while it's catching up than the space will hold for it, so it's
+// cut off, and has to catch up again.
+func TestBotIsCutOffWhileCatchingUp(t *testing.T) {
+	b := newBotRig(t)
+	dm, dk := b.chat("dm")
+	group, gk := b.chat("group")
+	uid, _ := b.s.db.deviceTokenUser(b.owner.Token)
+	if _, err := b.s.db.sql.Exec("UPDATE users SET role = 'admin' WHERE id = ?", uid); err != nil { // no limit on how fast they write
+		t.Fatal(err)
+	}
+	b.start()
+	b.stop()
+	asked, gone := make(chan bool, 8), make(chan bool)
+	b.set(func() { b.onAsk = func() { asked <- true; <-gone } })
+	b.say(dm, dk, "first?")
+	b.launch()
+	<-asked
+	long := strings.Repeat("x", 40_000)
+	for i := range 120 {
+		b.say(group, gk, fmt.Sprint(i, long))
+	}
+	b.say(dm, dk, "second?")
+	b.say(group, gk, "@Eleven third?")
+	b.set(func() { b.onAsk = nil })
+	close(gone)
+	for range 100 { // it reconnects, and reads all of that: slow with the race detector
+		if len(b.said(dm, dk)) == 2 {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	b.want("the DM", dm, dk, re+"first?", re+"second?")
+	b.want("the group", group, gk, re+"@Eleven third?")
+	b.say(dm, dk, "fourth?")
+	b.want("and on", dm, dk, re+"first?", re+"second?", re+"fourth?")
+	b.stop()
+	if !strings.Contains(b.log.String(), "disconnected") {
+		t.Fatal("it was never cut off, so this shows nothing")
+	}
 }
 
 func TestBotLeavesOldQuestionsAlone(t *testing.T) {

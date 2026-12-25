@@ -401,6 +401,10 @@ when it's back, once each (`internal/bot/catchup.go`).
 - Only what would have been answered anyway: a DM, an @mention, the owner in a
   member bot's own chat. Only from the last 30 minutes, and only the newest 3
   in a thread and 10 altogether. After a longer time away, the rest is let go.
+- An answer the space couldn't take is kept in memory, and the bot reconnects:
+  first after a second, then less and less often, up to every 30 seconds. It's
+  posted once the space takes it, ahead of whatever was said next, without the
+  model being asked again.
 - A reply that failed because the model or its key did isn't tried again, so the
   first good key doesn't set off answers to old questions.
 - A scheduled bot runs once if its alarm went off meanwhile, or if the stop cut

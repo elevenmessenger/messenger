@@ -4,7 +4,6 @@
   "files": {
     "home/s3store.go": 1611,
     "internal/bot/appbuild.go": 1123,
-    "internal/bot/runtime.go": 1095,
     "internal/cloud/store.go": 1091,
     "internal/fleet/activator.go": 1405,
     "internal/fleet/control.go": 1665,
