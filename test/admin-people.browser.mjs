@@ -240,14 +240,17 @@ const cases = {
   },
   "they couldn't be read": async () => {
     const who = await person({ serviceWorkers: "block" }), { page } = who;
-    await page.route("**/api/admin/users", (r) => r.abort());
+    // No answer until "Try again" is pressed. The other cases have this page read
+    // again too, which would take the button away first.
+    let back = false;
+    await page.exposeFunction("__back", () => { back = true; });
+    await page.route("**/api/admin/users", (r) => (back ? r.continue() : r.abort()));
     await who.load("#admin/people");
     await says(page, "This page couldn’t be loaded.");
-    await page.unroute("**/api/admin/users");
-    await button(page, "Try again").click();
+    await button(page, "Try again").evaluate((b) => window.__back().then(() => b.click()));
     await until("everyone", () => row(page, "You").count());
     // One that fails later leaves them there.
-    await page.route("**/api/admin/users", (r) => r.abort());
+    back = false;
     await page.evaluate(async () => (await import("/static/shellverbs.js")).verbs.loadRoster());
     await sleep(500);
     assert.equal(await row(page, "You").count(), 1);

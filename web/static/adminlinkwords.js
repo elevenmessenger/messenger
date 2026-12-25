@@ -26,7 +26,10 @@ export const RESUME = "Turn this link back on";
 export const ADDRESS = "Give it a new address";
 export const ADDRESS_SUB = "The old one stops working.";
 export const DELETE = "Delete this link";
-export const NO_BOT = "Needs Eleven in this space, to hand new people the key when no admin is around. Turn Eleven on in Features.";
+// Why "Anyone with the link" can't be chosen: under it on a new link, and under
+// the list it's in on a link's own page.
+export const NO_BOT_NEW = "Needs Eleven in this space, to hand new people the key when no admin is around. Turn Eleven on in Apps and bots.";
+export const NO_BOT = "“Anyone with the link” needs Eleven in this space, to hand new people the key when no admin is around. Turn Eleven on in Apps and bots.";
 
 // stateOf: why a link isn't letting anyone in, or nothing.
 export function stateOf(l, now = Date.now()) {

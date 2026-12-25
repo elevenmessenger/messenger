@@ -48,14 +48,15 @@ test("what admins have done reads as a sentence", () => {
   const e = (action, more) => R.deedLine({ actor_id: "a", actor_name: "Aoife", subject_id: "f", subject_name: "Finn", action, ...more });
   assert.equal(e("member.warned"), "Aoife warned Finn");
   assert.equal(e("join.approved", { subject_name: "$& Co" }), "Aoife let $& Co in from a join link");
-  assert.equal(e("report.resolved", { detail: "dismissed" }), "Aoife resolved a report. Nothing was needed.");
-  assert.equal(e("report.resolved", { detail: "" }), "Aoife resolved a report");
+  assert.equal(e("report.resolved", { detail: "dismissed" }), "Aoife closed a report. Nothing was needed.");
+  assert.equal(e("report.resolved", { detail: "" }), "Aoife closed a report");
   assert.equal(e("admin.removed", { subject_id: "a" }), "Aoife stopped being an admin");
 });
 
-// The chat's own panel still says these itself (adminpanel-reports.js).
+// The chat's own panel still says these itself (adminpanel-reports.js). It says
+// "resolved" where this says "closed", like the button here.
 test("the panel in Admin's chat knows the same deeds", () => {
   const src = readFileSync(new URL("../web/static/adminpanel-reports.js", import.meta.url), "utf8");
   const there = Object.fromEntries([.../AUD_VERBS = \{([^}]*)\}/.exec(src)[1].matchAll(/"([^"]+)": "([^"]+)"/g)].map((m) => [m[1], m[2]]));
-  assert.deepEqual(there, R.DEEDS);
+  assert.deepEqual({ ...there, "report.resolved": "closed a report" }, R.DEEDS);
 });

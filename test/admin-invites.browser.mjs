@@ -150,9 +150,12 @@ const cases = {
   },
   "anyone with the link: only with a bot, and only once they've said yes": async () => {
     const { page, link: id, load } = await linked("Wide open");
-    await says(page, "Needs Eleven in this space");
+    // Under the list the choice is named; on a new link it's right beside it.
+    await says(page, "“Anyone with the link” needs Eleven in this space, to hand");
     // Not isDisabled(): some versions of Playwright ask the label round the list.
     assert.equal(await list(page, "who").locator("option").nth(1).evaluate((o) => o.disabled), true);
+    await load("#admin/invites/new");
+    await says(page, "Needs Eleven in this space, to hand");
     const bot = await member({ role: "member" });
     sql(`UPDATE users SET is_agent=1 WHERE id='${bot.id}'; INSERT INTO bot_configs(user_id,available_to_members,updated_at) VALUES('${bot.id}',1,1);`);
     await load("#admin/invites/" + id);

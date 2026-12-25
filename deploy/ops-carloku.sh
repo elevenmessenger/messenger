@@ -7,6 +7,7 @@
 #   ./deploy/ops carloku deploy [app] [--label "one line"]
 #   ./deploy/ops carloku status [app]
 #   ./deploy/ops carloku bots   [app] --space <host> [--bots-app <a>] [--place fleet/<f>]   (LCHAT_ADMIN_TOKEN=<the space's>)
+#   ./deploy/ops carloku bots-limit [app] [--apply]   (how long a bot runs before Carloku restarts it; dry run until --apply)
 #   ./deploy/ops carloku fleet  <verb> …   (our own boxes as a Carloku fleet — ops-carloku-fleet.sh)
 #   ./deploy/ops carloku service <verb> <svc> …   (a sibling service onto its own app — ops-carloku-service.sh)
 #   ./deploy/ops carloku status-site <verb> …      (the status site's own app — ops-carloku-status.sh)
@@ -35,17 +36,19 @@ ACCOUNT="${CARLOKU_ACCOUNT:-eleven}"
 SCRATCH_APPS="${CARLOKU_SCRATCH_APPS:-proving proving-bots}"
 
 die() { echo "ops carloku: $*" >&2; exit 1; }
-usage() { sed -n '7,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 [ "$cmd" = fleet ] && exec "$here/ops-carloku-fleet.sh" "$@"
 [ "$cmd" = service ] && exec "$here/ops-carloku-service.sh" "$@"
 [ "$cmd" = status-site ] && exec "$here/ops-carloku-status.sh" "$@"
 [ "$cmd" = ai ] && exec "$here/ops-carloku-ai.sh" "$@"
-APP="proving" LABEL="" SPACE="" BOTS_APP="" PLACE="" NEW=""
+APP="proving" LABEL="" SPACE="" BOTS_APP="" PLACE="" NEW="" APPLY=""
+[ "$cmd" = bots-limit ] && APP=eleven-bots
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-instance-yet) NEW=1; shift ;;  # ops carloku service app: a brand-new app
+    --apply) [ "$cmd" = bots-limit ] || usage; APPLY=1; shift ;;
     --label) LABEL="${2:-}"; shift 2 ;;
     --space) SPACE="${2:-}"; shift 2 ;;
     --bots-app) BOTS_APP="${2:-}"; shift 2 ;;
@@ -94,6 +97,15 @@ case "$APP" in
   *-bots) ;;
   *) if [ "$PKG" = ./cmd/lchat ] && [ "$PROBE" = version ]; then ASSETS=(--assets /s/); fi ;;
 esac
+# 🤖 How long a bot runs before Carloku stops it and starts it again, whatever
+# it's doing. Always given: left out, it's an hour, and --no-hibernate doesn't
+# change that. 0 also means an hour, so it can't be turned off. It's there for a
+# worker that has got stuck, which is worth keeping, so a day and not a year.
+BOTS_MAX_RUN=24h
+# sidecar_policy <bots app>: the app's settings for every bot. The whole set
+# each time, because one that's left out can go back to its default.
+sidecar_policy() { carlos sidecars enable -account "$ACCOUNT" -app "$1" -args "bot run" -no-hibernate -max-run "$BOTS_MAX_RUN" -channel edge; }
+
 running_build() {  # running_build <host> — the build the process itself reports
   if [ "$PROBE" = healthz ]; then
     curl -fsS --max-time 10 "https://$1/healthz" 2>/dev/null | sed -n 's/^ok \([^ ]*\).*/\1/p' | head -1
@@ -244,7 +256,7 @@ bots)
     carlos apps create --account "$ACCOUNT" --app "$BOTS_APP" ${PLACE:+--place "$PLACE"}
   fi
   "$here/ops-carloku.sh" deploy "$BOTS_APP" --no-instance-yet --label "bots for $APP"
-  carlos sidecars enable -account "$ACCOUNT" -app "$BOTS_APP" -args "bot run" -no-hibernate -channel edge
+  sidecar_policy "$BOTS_APP"
 
   # 2. Its config: the space domain (plain), the model key and this space's
   #    one-time invites (sealed). Shared by every bot sidecar of the app, and
@@ -281,6 +293,20 @@ bots)
   echo
   carlos secrets unset "${B[@]}" "LCHAT_ELEVEN_INVITE_$key"
   echo "ops carloku: $SPACE has its bot ($label on $BOTS_APP); invite spent and unset."
+  ;;
+
+bots-limit)
+  # A bots app made before BOTS_MAX_RUN was given has Carloku's default, an
+  # hour. This gives it ours, and touches no sidecar, secret or release.
+  case "$APP" in *-bots) ;; *) die "'$APP' isn't a bots app (they end in -bots)" ;; esac
+  names="$(sidecars)" || die "can't list $APP's bots"
+  [ -n "$names" ] || die "$APP has no bots"
+  echo "ops carloku: $APP's bots ($(echo $names)) would run up to $BOTS_MAX_RUN before Carloku restarts them"
+  if [ -z "$APPLY" ]; then echo "Dry run. Add --apply."; exit 0; fi
+  sidecar_policy "$APP"
+  echo "ops carloku: set. Carloku doesn't show the limit, so look again in two hours: this should list no restarts by then"
+  echo "  carlos logs ${C[*]} --stream platform --since 90m"
+  echo "Undo: carlos sidecars enable -account $ACCOUNT -app $APP -args \"bot run\" -no-hibernate -max-run 1h -channel edge"
   ;;
 
 *) usage ;;
