@@ -1549,7 +1549,7 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 	// second, still-unused invite for them — e.g. a re-send whose earlier link was
 	// already used — could mint a token AS them and overwrite the DM key wrapped to
 	// their real keypair, taking over the account and bricking their chat.
-	if ki.ThreadID != "" && db.hasJoined(ki.UserID) {
+	if db.spentInvite(ki) {
 		return "", false, nil
 	}
 	res, err := db.sql.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL", time.Now().Unix(), id)

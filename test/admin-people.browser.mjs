@@ -15,7 +15,6 @@ const db = (q) => String(sql(q)).trim();
 async function boss(names, opts = {}) {
   const who = await person({ name: "Aoife", serviceWorkers: "block" }); // or WebKit's worker would answer in place of page.route
   who.others = await Promise.all(names.map(async (n) => name(await member({ role: "member" }), n)));
-  who.errors.length = 0; // Firefox reports what a page was still fetching when it's left
   await who.load(opts.at || "#admin/people");
   return who;
 }
@@ -24,9 +23,9 @@ const dot = (who) => until("Admin's chat", () => who.page.evaluate(async () => {
   return id && { id, lit: !!s.unread[id] };
 }));
 const lit = async (who, want, when = "") => { await sleep(300); await until(`the dot to be ${want} ${when}`, async () => (await dot(who)).lit, (l) => l === want); };
-async function invite(who) {
+async function invite(who, more) {
   const T = C.randomSecret(), inv = await C.deriveInvite(T);
-  return post("/api/admin/key-invites", { id: inv.id, wrapped: "", claim_hash: inv.claimHash, label: "" }, who.token);
+  return post("/api/admin/key-invites", { id: inv.id, wrapped: "", claim_hash: inv.claimHash, label: "", ...more }, who.token);
 }
 
 const cases = {
@@ -93,7 +92,7 @@ const cases = {
     await page.route("**/api/admin/users", async (r) => {
       const res = await r.fetch(), body = await res.json();
       for (const u of body.users) if (u.id !== who.id) u.role = "member";
-      await r.fulfill({ response: res, json: body });
+      await r.fulfill({ response: res, json: body }).catch(() => {}); // already let go of, below
     });
     await who.load("#admin/people/" + who.id);
     await says(page, "A space needs at least one admin. Make someone else an admin first.");
@@ -144,7 +143,7 @@ const cases = {
   },
   "an invite nobody has used": async () => {
     const who = await boss([]), { page } = who;
-    const { user_id } = await invite(who);
+    const { user_id } = await invite(who, { grants_admin: true });
     assert.ok(user_id, "an invite");
     await page.evaluate(async () => (await import("/static/shellverbs.js")).verbs.loadRoster());
     await until("it's listed", () => page.locator(`.adminrow[data-key="#admin/people/${user_id}"]`).count());
@@ -154,6 +153,7 @@ const cases = {
     await button(page, "Resend link").click();
     await until("the link", () => page.locator(".sheet h2", { hasText: "Invite" }).isVisible());
     assert.equal(await page.locator(".sheet canvas").count(), 1);
+    assert.equal(db(`SELECT group_concat(grants_admin) FROM key_invites WHERE user_id='${user_id}'`), "1,1", "the new link makes an admin too");
     await page.keyboard.press("Escape");
     await until("back on the button", () => focused(page), (t) => t === "Resend link");
     await button(page, "Cancel this invite").click();
@@ -166,7 +166,15 @@ const cases = {
   "messaging someone you share no chat with": async () => {
     const who = await boss(["Mina Sorrel"]), { page } = who;
     await row(page, "Mina Sorrel").click();
-    await button(page, "Message").click();
+    await button(page, "Message").waitFor();
+    // The member list, which she isn't in, is read again as it's pressed.
+    await page.evaluate(async () => {
+      const { verbs } = await import("/static/shellverbs.js");
+      const read = verbs.loadRoster();
+      [...document.querySelectorAll(".adminpage-main button")].find((b) => b.textContent === "Message").click();
+      await read;
+      (await import("/static/shellstate.js")).setRoster((await import("/static/shellstate.js")).roster.filter((e) => e.label !== "Mina Sorrel"));
+    });
     await closed(page);
     await until("their chat", () => page.locator("#thread-list").getByText("Mina Sorrel").count());
   },

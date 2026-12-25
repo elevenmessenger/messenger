@@ -192,6 +192,43 @@ func (db *DB) setInviteGrantsAdmin(id, maker string) error {
 	return err
 }
 
+// setInviteGives writes what an invite gives besides a way in: the admin role,
+// an access level, or neither. One made again for someone who hasn't used
+// theirs gives what the unused ones do, whether or not the caller says so.
+// Whoever makes it answers for it from then on: undoing them as an admin makes
+// it an ordinary invite, because they're the one who has the new link.
+func (db *DB) setInviteGives(id, userID string, admin bool, tierID, maker string) error {
+	if !db.hasJoined(userID) {
+		var wasAdmin bool
+		var wasTier string
+		if err := db.sql.QueryRow(`SELECT COALESCE(MAX(grants_admin), 0), COALESCE(MAX(tier_id), '') FROM key_invites
+			WHERE user_id = ? AND id <> ? AND used_at IS NULL`, userID, id).Scan(&wasAdmin, &wasTier); err != nil {
+			return err
+		}
+		admin = admin || wasAdmin
+		if tierID == "" {
+			tierID = wasTier
+		}
+	}
+	if admin {
+		if err := db.setInviteGrantsAdmin(id, maker); err != nil {
+			return err
+		}
+	}
+	if tierID != "" {
+		return db.setInviteTier(id, tierID)
+	}
+	return nil
+}
+
+// spentInvite is true for an unused invite whose person came in by another
+// link. It would let whoever has it in as them, or make them an admin. A link
+// that adds a device carries their key (Wrapped) and is for someone who has
+// joined; a bot's may be made again at any time.
+func (db *DB) spentInvite(ki KeyInvite) bool {
+	return (ki.ThreadID != "" || ki.Wrapped == "" && !db.isAgent(ki.UserID)) && db.hasJoined(ki.UserID)
+}
+
 // keepAdminCopies drops the sealed copies meant for people who aren't admins,
 // and refuses when that leaves none. The sender's page may not have heard yet
 // that someone stopped being an admin, and that mustn't lose their report.
@@ -242,7 +279,7 @@ func (db *DB) adminCount() int {
 // Returns ok=false (no error) if the invite is unknown, used, expired, or has invalid claim secret.
 func (db *DB) adoptAdminInvite(inviteID, existingUserID, claimSecret string) (bool, error) {
 	ki, found, err := db.getKeyInvite(inviteID)
-	if err != nil || !found || ki.Used || ki.Expired || !ki.GrantsAdmin {
+	if err != nil || !found || ki.Used || ki.Expired || !ki.GrantsAdmin || db.spentInvite(ki) {
 		return false, err
 	}
 	if !validClaimSecret(ki.ClaimHash, claimSecret) {
@@ -261,6 +298,10 @@ func (db *DB) adoptAdminInvite(inviteID, existingUserID, claimSecret string) (bo
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return false, nil // already claimed, or its maker stopped being an admin
+	}
+	// The invite has done its work, so another link to it mustn't do it again.
+	if _, err := tx.Exec("UPDATE key_invites SET grants_admin = 0 WHERE user_id = ? AND used_at IS NULL", ki.UserID); err != nil {
+		return false, err
 	}
 	if err := setUserRoleTx(tx, existingUserID, "admin"); err != nil {
 		return false, err

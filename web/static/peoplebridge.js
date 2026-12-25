@@ -72,10 +72,13 @@ async function changed() {
 const nameOf = (id, gone) => known.find((p) => p.id === id)?.name || (roster.some((e) => e.user_id === id) ? rosterLabel(id) : gone);
 const isHere = (id) => known.some((p) => p.id === id) || roster.some((e) => e.user_id === id);
 
-// meet lets a chat start with someone you share none with: starting one looks
-// up their key in the member list, and they aren't in it until then.
+// knownPerson has the key a chat needs to start with someone you share none
+// with: they aren't in the member list until it has.
+export const knownPerson = (id) => known.find((x) => x.id === id);
+// meet puts them in it already, so the new chat has their name. The list can be
+// read again at any moment, so nothing should count on finding them there.
 export function meet(id) {
-  const p = known.find((x) => x.id === id);
+  const p = knownPerson(id);
   if (p && p.public_key && !roster.some((e) => e.user_id === id)) roster.push({ user_id: id, label: p.label, public_key: p.public_key, avatar: p.avatar, role: p.role });
 }
 

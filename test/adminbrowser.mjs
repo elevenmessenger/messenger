@@ -55,7 +55,8 @@ export async function browse(member, { at = "", name = "Sam", size = { width: 12
   who.ctx = await browser.newContext({ viewport: size, ...(ENGINE === "chromium" && { permissions: ["notifications"] }), ...opts });
   const page = who.page = await who.ctx.newPage();
   who.errors = [];
-  page.on("pageerror", (e) => who.errors.push(e.message));
+  // Firefox reports what a page was still fetching when it's left.
+  page.on("pageerror", (e) => (ENGINE === "firefox" && e.message.startsWith("NetworkError")) || who.errors.push(e.message));
   await page.goto(SPACE + "/api/version");
   await page.evaluate(([s, t]) => { localStorage.setItem("lchat_session", JSON.stringify(s)); localStorage.setItem("lchat_active", t); },
     [{ token: who.token, userPub: who.kp.publicKey, userPriv: who.kp.privateKey, name }, who.thread]);

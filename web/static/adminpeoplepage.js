@@ -98,18 +98,25 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
     leave();
   };
 
+  // once: a button that takes a moment does nothing more until it's done. It
+  // isn't disabled, which would drop the focus, and the row may be drawn again
+  // meanwhile, so afterwards run is told whether it's still their page.
+  let busy = false;
+  const once = (run) => async () => {
+    if (busy) return;
+    const mine = id;
+    busy = true;
+    try { await run(() => id === mine && box.isConnected); } finally { busy = false; }
+  };
+  const sorry = (words) => { done.textContent = words; done.focus(); };
+
   const joined = (p) => {
     const admins = data.here.filter((x) => x.role === "admin").length, levels = data.levelsOf(p.id).join(", ");
     const asks = (key, title, sub, words, run, danger) => row({ key, title, sub, danger, onclick: () => ask(key, words, run) });
     const about = [
-      !p.me && row({ key: "message", title: "Message", onclick: async (e) => {
-        e.currentTarget.disabled = true;
-        if ((await bridge.messagePerson(p.id)) === false) {
-          paint();
-          done.textContent = "They're not accepting messages";
-          done.focus();
-        }
-      } }),
+      !p.me && row({ key: "message", title: "Message", onclick: once(async (here) => {
+        if ((await bridge.messagePerson(p.id)) === false && here()) sorry("They're not accepting messages");
+      }) }),
       p.named_in > 0 && row({ href: "#admin/reports", title: W.namedIn(p.named_in) }),
     ].filter(Boolean);
     return [
@@ -128,16 +135,13 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
     ];
   };
   const invited = (p) => rows([
-    bridge.canResend(p) && row({ key: "resend", title: "Resend link", onclick: async (e) => {
-      const on = e.currentTarget;
-      on.disabled = true;
+    bridge.canResend(p) && row({ key: "resend", title: "Resend link", onclick: once(async (here) => {
       const minted = await bridge.resendInvite(p.id);
-      on.disabled = false;
-      on.focus(); // where the sheet gives it back to
-      if (minted) return showInviteLink(minted.link, "Invite", qrCanvas);
-      done.textContent = "Couldn't create invite — try again.";
-      done.focus();
-    } }),
+      if (!here()) return;
+      if (!minted) return sorry("Couldn't create invite — try again.");
+      box.querySelector('[data-key="resend"]')?.focus(); // where the sheet gives it back to
+      showInviteLink(minted.link, "Invite", qrCanvas);
+    }) }),
     row({ key: "cancel", title: W.CANCEL, danger: true, onclick: () => ask("cancel", W.ASK.cancel(), async () => {
       if (!(await bridge.cancelInvite(p.id))) return "Couldn't remove them. Try again.";
       asking = false;

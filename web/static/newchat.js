@@ -8,6 +8,7 @@ import { avatarFor, avatarEl, paintAvatar } from "/static/avatars.js";
 import { decrypt, encrypt, generateKey, importKey, wrapThreadKey } from "/static/crypto.js";
 import { appGlyphInto, personalApps, groupCapableApps, appByName, installGroupApp } from "/static/apps.js";
 import { pickerApps, existingDM } from "/static/newchatcore.js";
+import { knownPerson } from "/static/peoplebridge.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 
 // ---- new chat (roster picker) -------------------------------------------
@@ -1006,8 +1007,7 @@ export async function createThread(otherIds, opts = {}) {
   const memberIds = [myUserId, ...otherIds];
   const members = [];
   for (const uid of memberIds) {
-    const e = roster.find((x) => x.user_id === uid);
-    members.push({ user_id: uid, wrapped: await wrapThreadKey(b64, e.public_key) });
+    members.push({ user_id: uid, wrapped: await wrapThreadKey(b64, (roster.find((x) => x.user_id === uid) || knownPerson(uid)).public_key) });
   }
   const body = { token: session.token, kind: group ? "group" : "dm", members };
   // Only store a name when one was actually given — a nameless group falls back
