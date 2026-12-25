@@ -151,7 +151,8 @@ const cases = {
   "anyone with the link: only with a bot, and only once they've said yes": async () => {
     const { page, link: id, load } = await linked("Wide open");
     await says(page, "Needs Eleven in this space");
-    assert.equal(await list(page, "who").locator("option").nth(1).isDisabled(), true);
+    // Not isDisabled(): some versions of Playwright ask the label round the list.
+    assert.equal(await list(page, "who").locator("option").nth(1).evaluate((o) => o.disabled), true);
     const bot = await member({ role: "member" });
     sql(`UPDATE users SET is_agent=1 WHERE id='${bot.id}'; INSERT INTO bot_configs(user_id,available_to_members,updated_at) VALUES('${bot.id}',1,1);`);
     await load("#admin/invites/" + id);
@@ -241,11 +242,14 @@ const cases = {
   },
   "when the links can't be read": async () => {
     const { page, load } = await person({ serviceWorkers: "block" });
-    await page.route("**/api/admin/join-links", (r) => r.abort());
+    // No answer until "Try again" is pressed. Somebody asking to join in another
+    // case has this page read again too, which would take the button away first.
+    let back = false;
+    await page.exposeFunction("__back", () => { back = true; });
+    await page.route("**/api/admin/join-links", (r) => (back ? r.continue() : r.abort()));
     await load("#admin/invites");
     await says(page, "This page couldn’t be loaded. Check your connection and try again.");
-    await page.unroute("**/api/admin/join-links");
-    await button(page, "Try again").click();
+    await button(page, "Try again").evaluate((b) => window.__back().then(() => b.click()));
     await says(page, "New join link…");
     assert.equal(await button(page, "Try again").count(), 0);
     await load("#admin/invites/never-was");
