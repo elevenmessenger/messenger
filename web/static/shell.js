@@ -4539,7 +4539,7 @@ async function completeOAuthReturn() {
     }
     if (pend && pend.billing) {
       sessionStorage.removeItem("lchat_oauth");
-      let text;
+      let text, ok = false;
       if (pend.error || !pend.billingAccount) {
         text = "Stripe connection cancelled.";
       } else {
@@ -4549,14 +4549,14 @@ async function completeOAuthReturn() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ token: session.token, account: pend.billingAccount }),
           });
-          text = r.ok
+          text = (ok = r.ok)
             ? "Stripe account connected — you can price your levels now."
             : `Couldn't save the Stripe account (${(await r.json().catch(() => ({}))).error || r.status}).`;
         } catch {
           text = "Couldn't save the Stripe account — try again.";
         }
       }
-      window.dispatchEvent(new CustomEvent("lchat:billing-changed", { detail: { text } }));
+      window.dispatchEvent(new CustomEvent("lchat:billing-changed", { detail: { text, ok } }));
       return;
     }
   }
