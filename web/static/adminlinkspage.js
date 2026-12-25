@@ -288,7 +288,7 @@ export function newLinkPage({ bridge, store, open }) {
     const { got } = store;
     if (!got) return;
     anyone.input.disabled = !!got.autoBlocked;
-    if (got.autoBlocked) { first.input.checked = true; anyone.about.textContent = L.NO_BOT; }
+    if (got.autoBlocked) { first.input.checked = true; anyone.about.textContent = L.NO_BOT_NEW; }
     warning.hidden = !anyone.input.checked;
     warning.textContent = !anyone.input.checked ? "" : openLinkWarning(got.defaultGroups)
       + (got.seats ? ` Your plan has ${got.seats.paid.toLocaleString()} paid ${got.seats.paid === 1 ? "seat" : "seats"}. Past that, this link asks an admin instead.` : "");
