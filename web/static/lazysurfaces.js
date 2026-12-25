@@ -8,11 +8,11 @@ import { lazyFns } from "/static/lazymod.js";
 export { existingDM, pickerApps } from "/static/newchatcore.js";
 
 export const { editGroup, showMembers, viewProfile, confirmRemoveFromSpace, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup, openOrCreateDM } = lazyFns(
-  () => import("/static/groupactions.js"),
+  "groupactions", () => import("/static/groupactions.js"),
   ["editGroup", "showMembers", "viewProfile", "confirmRemoveFromSpace", "showSpaceInfo", "closeChat", "endConversation", "toggleMute", "togglePin", "addPeople", "manageGroupApps", "leaveGroup", "openOrCreateDM"],
 );
 
 export const { showNewChat, showMembership, showDiscover, showApps, createThread } = lazyFns(
-  () => import("/static/newchat.js"),
+  "newchat", () => import("/static/newchat.js"),
   ["showNewChat", "showMembership", "showDiscover", "showApps", "createThread"],
 );
