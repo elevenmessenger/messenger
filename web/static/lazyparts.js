@@ -9,7 +9,7 @@
 // PARTS is, for each surface, the files the chats haven't loaded already.
 // Don't work a row out by hand: test/lazyparts.test.mjs does, and prints it.
 export const PARTS = {
-  admin: ["adminpanel-joinlinks.js", "adminpanel-levels.js", "adminpanel-reports.js", "adminpanel.js"],
+  admin: ["adminpanel-joinlinks.js", "adminpanel-levels.js", "adminpanel-reports.js", "adminpanel.js", "invitelink.js"],
   agents: ["agentsui.js"],
   appstudio: ["appstudioui.js"],
   connect: ["connectui.js"],

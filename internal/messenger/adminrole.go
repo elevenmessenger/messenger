@@ -192,6 +192,35 @@ func (db *DB) setInviteGrantsAdmin(id, maker string) error {
 	return err
 }
 
+// setInviteGives writes what an invite gives besides a way in: the admin role,
+// an access level, or neither. One made again for someone who hasn't used
+// theirs gives what the unused ones do, whether or not the caller says so.
+// Whoever makes it answers for it from then on: undoing them as an admin makes
+// it an ordinary invite, because they're the one who has the new link.
+func (db *DB) setInviteGives(id, userID string, admin bool, tierID, maker string) error {
+	if !db.hasJoined(userID) {
+		var wasAdmin bool
+		var wasTier string
+		if err := db.sql.QueryRow(`SELECT COALESCE(MAX(grants_admin), 0), COALESCE(MAX(tier_id), '') FROM key_invites
+			WHERE user_id = ? AND id <> ? AND used_at IS NULL`, userID, id).Scan(&wasAdmin, &wasTier); err != nil {
+			return err
+		}
+		admin = admin || wasAdmin
+		if tierID == "" {
+			tierID = wasTier
+		}
+	}
+	if admin {
+		if err := db.setInviteGrantsAdmin(id, maker); err != nil {
+			return err
+		}
+	}
+	if tierID != "" {
+		return db.setInviteTier(id, tierID)
+	}
+	return nil
+}
+
 // keepAdminCopies drops the sealed copies meant for people who aren't admins,
 // and refuses when that leaves none. The sender's page may not have heard yet
 // that someone stopped being an admin, and that mustn't lose their report.

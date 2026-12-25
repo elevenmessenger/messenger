@@ -3219,17 +3219,9 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	if body.GrantsAdmin {
-		if err := s.db.setInviteGrantsAdmin(body.ID, s.adminActor(r)); err != nil {
-			httpjson.Error(w, http.StatusInternalServerError, "db error")
-			return
-		}
-	}
-	if body.TierID != "" {
-		if err := s.db.setInviteTier(body.ID, body.TierID); err != nil {
-			httpjson.Error(w, http.StatusInternalServerError, "db error")
-			return
-		}
+	if err := s.db.setInviteGives(body.ID, userID, body.GrantsAdmin, body.TierID, s.adminActor(r)); err != nil {
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
+		return
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "user_id": userID})
 }
@@ -3787,6 +3779,10 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.db.createKeyInviteWithThread(body.ID, invitee, body.Wrapped, body.ThreadID, body.ClaimHash, 0); err != nil {
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		if err := s.db.setInviteGives(body.ID, invitee, false, "", uid); err != nil {
 			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}

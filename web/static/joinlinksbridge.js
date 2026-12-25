@@ -7,11 +7,11 @@
 // Each request's intro is sealed to THIS admin's key and opened only here.
 import { wrapThreadKey, openSealed } from "/static/crypto.js";
 import { joinLinkURL } from "/static/knock.js";
-import { rosterLabel } from "/static/rosterui.js";
 import { openOrCreateDM } from "/static/lazysurfaces.js"; // fetched on first use
+import { meet } from "/static/peoplebridge.js";
 import { session, instanceKeyB64, brandingB, threads, threadName } from "/static/shellstate.js";
 
-export function joinLinksBridge({ adminAuth, loadThreads }) {
+export function joinLinksBridge({ adminAuth, loadThreads, people }) {
   const post = async (path, body) => {
     try {
       const r = await fetch(path, { method: "POST", headers: adminAuth(), body: body === undefined ? undefined : JSON.stringify(body) });
@@ -22,7 +22,7 @@ export function joinLinksBridge({ adminAuth, loadThreads }) {
   };
   return {
     // Everything the section paints: the live links, who came in through one
-    // lately (named from the roster, since names are sealed), whether
+    // lately (named here, since names are sealed), whether
     // "anyone with the link" is possible here, the paid seats, and the
     // groups everyone joins (decrypted here, for the open-mode warning).
     joinLinks: async () => {
@@ -34,12 +34,12 @@ export function joinLinksBridge({ adminAuth, loadThreads }) {
       } catch {
         return null;
       }
-      try { await loadThreads(); } catch {}
+      const [here] = await Promise.all([people(), loadThreads().catch(() => {})]);
       return {
         links: out.links
           .filter((l) => !l.revoked_at)
           .map((l) => ({ ...l, url: joinLinkURL(location.origin, l.id, brandingB || "") })),
-        recent: (out.recent || []).map((j) => ({ ...j, name: rosterLabel(j.user_id) || "" })),
+        recent: (out.recent || []).map((j) => ({ ...j, name: (here || []).find((p) => p.id === j.user_id)?.label || "" })),
         autoBlocked: out.auto_blocked || "",
         seats: out.seats || null,
         defaultGroups: threads
@@ -50,7 +50,10 @@ export function joinLinksBridge({ adminAuth, loadThreads }) {
     },
     // "Say welcome": the admin's DM with someone who just came in (their tap,
     // so moving to the chat is fine).
-    sayWelcome: (uid) => openOrCreateDM(uid),
+    sayWelcome: (uid) => {
+      meet(uid);
+      return openOrCreateDM(uid);
+    },
     createJoinLink: async (policy) => !!(await post("/api/admin/join-links", policy))?.ok,
     // Returns "" on success, or the server's refusal ("no_bot") / "error".
     updateJoinLink: async (id, patch) => {

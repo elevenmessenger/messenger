@@ -382,6 +382,13 @@ Frontend module layout:
   is the page (lazy), showing `adminpanel.js` one topic at a time. Inside the
   iPhone and Mac apps `openAdmin()` still opens the thread's panel. Browser suite:
   `test/admin-page.browser.mjs`.
+- 🤖 `adminoverview.js` + `adminpeoplepage.js` — two pages of Admin's own: what's
+  waiting and who joined lately, and everyone in the space with a page each
+  (`#admin/people/<id>`: make or undo an admin, remove, ban, cancel an invite).
+  Their words are in `adminwords.js` (pure, tested), their rows in
+  `adminrows.js`, and what they ask the server in `peoplebridge.js`, which opens
+  the sealed names in the admin's own browser. `invitelink.js` is the sheet with
+  a new invite's link. Browser suite: `test/admin-people.browser.mjs`.
 - 🤖 `signout.js` — what someone is asked before signing out of a space: saved,
   the only device, or neither (rules pure, tested).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier

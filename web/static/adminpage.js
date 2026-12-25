@@ -2,15 +2,22 @@
 // and on a phone they're a list that opens one at a time. It's fetched the
 // first time an admin opens it (adminway.js).
 //
+// Overview and People are pages of their own (adminoverview.js,
+// adminpeoplepage.js), drawn from one reading of who's here and what's waiting.
 // The settings themselves are adminpanel.js, the same ones Admin's chat still
 // shows. They're drawn once and the page shows one topic's sections at a time,
 // so half-written text is still there after a look at another topic.
 import { styles as panelStyles, render } from "/static/adminpanel.js";
-import { backToChats } from "/static/adminway.js";
-import { TOPICS } from "/static/admintopics.js";
+import { needs, paintOverview } from "/static/adminoverview.js";
+import { peopleList, personPage, styles as peopleStyles } from "/static/adminpeoplepage.js";
+import { chevron, repaint, styles as rowStyles } from "/static/adminrows.js";
+import { backToChats, openAdmin, topicRead } from "/static/adminway.js";
+import { LOAD, TOPICS } from "/static/admintopics.js";
+import { askingCount, reportCount } from "/static/adminwords.js";
+import { setupBridge } from "/static/apps.js";
 import { injectStyles } from "/static/appmount.js";
 import { h } from "/static/dom.js";
-import { ICON_CHEVRON_LEFT } from "/static/icons.js";
+import { showNewChat } from "/static/lazysurfaces.js";
 import { qrCanvas } from "/static/qrcode.js";
 
 const NARROW = "(max-width: 720px)"; // where the chats go to one column too
@@ -20,15 +27,24 @@ const styles = `
 .adminpage h1 { margin: 0; font-size: 26px; line-height: 1.2; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .adminpage-side h1 { font-size: 20px; margin: 12px 10px 12px; }
 .adminpage-side a { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 12px; border-radius: 10px; color: var(--ink); text-decoration: none; font-size: 15px; line-height: 1.25; }
-.adminpage-side a span { flex: 1; }
+.adminpage-side a > span:first-child { flex: 1; }
+.adminpage-side .adminpage-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.adminpage-side .adminpage-badge { min-width: 22px; box-sizing: border-box; padding: 1px 7px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.adminpage-heard { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.adminpage-needs, .adminpage-side .adminhead, .adminpage-side .adminpage-count { display: none; }
+.adminpage-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 20px; }
+.adminpage-head h1 { flex: 1; min-width: min(100%, 120px); }
+.adminpage-failed p { margin: 0 0 14px; font-size: 15px; line-height: 1.45; }
 .adminpage-side a svg { display: none; }
 .adminpage-side a:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .adminpage-side a[aria-current] { background: color-mix(in srgb, var(--accent) 18%, transparent); box-shadow: inset 3px 0 0 var(--accent); font-weight: 600; }
 .adminpage-main { flex: 1; min-width: 0; overflow-y: auto; }
 .adminpage-in { max-width: 740px; padding: 32px calc(40px + env(safe-area-inset-right, 0px)) calc(56px + env(safe-area-inset-bottom, 0px)) 40px; }
-.adminpage-up { display: none; }
+.adminpage-up { display: none; align-items: center; gap: 4px; min-height: 44px; padding: 6px 12px 6px 0; color: var(--ink); text-decoration: none; }
+.adminpage-up.always { display: inline-flex; margin: -14px 0 4px -6px; }
+.adminpage-up svg { width: 20px; height: 20px; }
 /* The panel's sections were drawn for a narrow column in small capitals. */
-.adminpage .admin-root { max-width: none; margin: 0; padding: 18px 0 0; }
+.adminpage .admin-root { max-width: none; margin: 0; padding: 0; }
 .adminpage .admin-group { border-top: 0; margin: 0 0 18px; padding: 18px 20px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; }
 .adminpage .admin-eyebrow { font-size: 16px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--ink); }
 .adminpage .admin-status:empty { display: none; }
@@ -40,6 +56,12 @@ const styles = `
 @media (max-width: 720px) {
   .adminpage-side { width: 100%; border: 0; background: none; padding-top: calc(8px + env(safe-area-inset-top, 0px)); padding-right: calc(10px + env(safe-area-inset-right, 0px)); }
   .adminpage-side h1 { font-size: 30px; margin: 6px 10px 14px; }
+  .adminpage-needs, .adminpage-side .adminhead, .adminpage-side .adminpage-count { display: block; }
+  .adminpage-needs { margin: 0 0 4px; }
+  .adminpage-side li[data-topic=""] { display: none; } /* this is Overview */
+  .adminpage-side ul:not(.adminrows):has(> li[data-topic=""]) { border: 0; }
+  .adminpage .adminpage-side .adminhead { margin: 24px 6px 8px; }
+  .adminpage .adminpage-needs .adminhead:first-child { margin-top: 0; }
   .adminpage-side ul { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
   .adminpage-side li + li { border-top: 1px solid var(--border); }
   .adminpage-side a { min-height: 52px; padding: 10px 16px; font-size: 17px; border-radius: 0; }
@@ -47,65 +69,145 @@ const styles = `
   .adminpage-side a svg { display: block; width: 18px; height: 18px; color: var(--muted); transform: rotate(180deg); }
   .adminpage-in { padding: calc(8px + env(safe-area-inset-top, 0px)) 16px calc(40px + env(safe-area-inset-bottom, 0px)); }
   .adminpage-main h1 { font-size: 30px; margin: 6px 4px 0; }
-  .adminpage-up { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 6px 12px 6px 0; color: var(--ink); text-decoration: none; font-size: 17px; }
+  .adminpage-up, .adminpage-up.always { display: inline-flex; margin: 0; font-size: 17px; }
   .adminpage-up svg { width: 22px; height: 22px; }
   .adminpage .admin-group { padding: 16px; }
   .adminpage[data-topic=""] .adminpage-main, .adminpage:not([data-topic=""]) .adminpage-side { display: none; }
 }
 `;
 
-const chevron = () => {
-  const s = h("i", { "aria-hidden": "true", style: "display:contents" });
-  s.innerHTML = ICON_CHEVRON_LEFT; // static, in-code
-  return s;
-};
-
 export function mount(page) {
   injectStyles("admin-ui", panelStyles);
-  injectStyles("adminpage", styles);
+  injectStyles("adminpage", rowStyles + peopleStyles + styles);
+  const bridge = setupBridge();
 
-  const links = TOPICS.map((t) => h("a", { href: "#admin/" + t.id, "data-topic": t.id }, h("span", null, t.title), chevron()));
+  // On a phone this is Admin's front page: what needs you, then the topics.
+  const badge = {};
+  const count = {};
+  const link = (t) => h("a", { href: "#admin" + (t.id && "/" + t.id), "data-topic": t.id }, h("span", null, t.title),
+    count[t.id] = h("span", { class: "adminpage-count" }), badge[t.id] = h("span", { class: "adminpage-badge", hidden: true }), chevron());
+  const links = TOPICS.map(link);
+  const list = (some) => h("ul", { style: "list-style:none;margin:0;padding:0" }, some.map((a) => h("li", { "data-topic": a.dataset.topic }, a)));
   const listTitle = h("h1", { tabindex: "-1" }, "Admin");
-  const side = h("nav", { class: "adminpage-side", "aria-label": "Admin" },
-    backToChats(), listTitle, h("ul", { style: "list-style:none;margin:0;padding:0" }, links.map((a) => h("li", null, a))));
+  const needsBox = h("div", { class: "adminpage-needs" });
+  const isPeople = (a) => a.dataset.topic === "people" || a.dataset.topic === "invites" || a.dataset.topic === "reports";
+  const side = h("nav", { class: "adminpage-side", "aria-label": "Admin" }, backToChats(), listTitle, needsBox,
+    list(links.slice(0, 1)), h("h2", { class: "adminhead" }, "People"), list(links.filter(isPeople)),
+    h("h2", { class: "adminhead" }, "This space"), list(links.slice(1).filter((a) => !isPeople(a))));
+
   const title = h("h1", { tabindex: "-1" });
+  const upTo = h("span");
+  const up = h("a", { class: "adminpage-up" }, chevron(), upTo);
   const settings = h("div");
+  const overview = h("div");
+  const everyone = peopleList({ bridge });
+  const someone = personPage({ bridge, qrCanvas, reload: () => load(), leave: () => openAdmin("people", true) });
+  const invite = h("button", { type: "button", class: "adminpage-act", onclick: () => showNewChat("invite") }, "Invite someone");
+  // In place of Overview or People when they couldn't be read.
+  const retry = h("button", { type: "button", onclick: async () => {
+    retry.disabled = true;
+    await load();
+    retry.disabled = false;
+    if (data) title.focus({ preventScroll: true });
+  } }, "Try again");
+  const failed = h("div", { class: "adminpage-failed", hidden: true }, h("p", { role: "status" }), retry);
   const main = h("main", { class: "adminpage-main" }, h("div", { class: "adminpage-in" },
-    h("a", { class: "adminpage-up", href: "#admin" }, chevron(), "Admin"), title, settings));
+    up, h("div", { class: "adminpage-head" }, title, invite), failed, overview, everyone.box, someone.box, settings));
   page.append(side, main);
 
   // No thread behind it, so no ctx.threadId: release notes are posted when
   // Admin's own chat is opened.
-  const refresh = render({}, settings, { imports: { qrCanvas } });
+  const refreshSettings = render({}, settings, { imports: { qrCanvas } });
 
   const narrow = matchMedia(NARROW);
-  let asked = null;
+  let place = null; // { topic, person }
+  let data = null;
+  let turn = 0;
+
+  // load reads what Overview, People and the counts are made of. A refresh that
+  // fails leaves what's there.
+  async function load() {
+    const mine = ++turn;
+    const [all, reports, asking, levels] = await Promise.all([bridge.people(), bridge.reports(), bridge.joinRequests(), bridge.levels().catch(() => null)]);
+    if (mine !== turn || !page.isConnected) return;
+    if (all && reports && asking) {
+      data = {
+        all, asking,
+        open: reports.filter((r) => r.status === "open"),
+        here: all.filter((p) => p.joined && !p.is_agent),
+        // An invite whose link has run out can still be cancelled or sent again.
+        waiting: all.filter((p) => !p.joined && !p.is_agent),
+        levels: levels || [],
+        levelsOf: (id) => (levels || []).filter((l) => l.members.includes(id)).map((l) => l.name),
+      };
+    }
+    failed.firstChild.textContent = data ? "" : LOAD;
+    if (data) {
+      paintCounts();
+      paintOverview(overview, data, { bridge });
+      everyone.paint(data);
+      someone.paint(data);
+    }
+    paint();
+  }
+
+  const paintCounts = () => {
+    repaint(needsBox, needs(data));
+    // The number is for looking at; read aloud, it says what it counts.
+    const pill = (el, n, says) => {
+      el.hidden = !n;
+      el.replaceChildren(h("span", { "aria-hidden": "true" }, n.toLocaleString()), h("span", { class: "adminpage-heard" }, says(n)));
+    };
+    pill(badge.reports, data.open.length, reportCount);
+    pill(badge.invites, data.asking.length, askingCount);
+    count.people.textContent = data.here.length.toLocaleString();
+    count.levels.textContent = data.levels.length ? data.levels.length.toLocaleString() : "";
+  };
+
   const paint = () => {
-    // Beside the list there's always a topic showing: the first, until one is
-    // chosen.
-    const at = TOPICS.find((t) => t.id === asked) || TOPICS[0];
-    page.dataset.topic = asked;
-    title.textContent = at.title;
+    if (!place) return;
+    const { topic, person } = place;
+    if (person && someone.gone()) return openAdmin("people", true); // removed, or never here
+    const at = TOPICS.find((t) => t.id === topic);
+    const list = narrow.matches && !topic;
+    const own = topic === "" || topic === "people"; // a page of its own, not the panel's
+    page.dataset.topic = topic;
+    title.textContent = (person && someone.name()) || at.title;
+    up.href = person ? "#admin/people" : "#admin";
+    upTo.textContent = person ? "People" : "Admin";
+    up.classList.toggle("always", !!person);
+    invite.hidden = topic !== "people" || !!person || !data;
+    failed.hidden = !own || !failed.firstChild.textContent;
+    overview.hidden = topic !== "" || !data;
+    everyone.box.hidden = topic !== "people" || !!person || !data;
+    someone.box.hidden = !person || !data;
+    settings.hidden = own;
     for (const a of links) {
-      if (a.dataset.topic === at.id && !(narrow.matches && !asked)) a.setAttribute("aria-current", "page");
+      if (a.dataset.topic === topic && !list) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
     }
     for (const part of settings.querySelectorAll(".admin-root > *")) {
-      part.hidden = part.dataset.topic !== at.id;
-      const own = part.querySelector(":scope > h2");
-      if (own) own.hidden = own.textContent === at.title; // the page has just said it
+      part.hidden = part.dataset.topic !== topic;
+      const its = part.querySelector(":scope > h2");
+      if (its) its.hidden = its.textContent === at.title; // the page has just said it
     }
+    if (data) topicRead(topic);
   };
   narrow.addEventListener("change", () => page.isConnected && paint());
+  load();
 
   return {
-    show: (topic) => {
-      if (topic === asked) return;
-      asked = topic;
+    show: (to) => {
+      if (place && to.topic === place.topic && to.person === place.person) return;
+      place = to;
+      someone.show(to.person); // nobody’s, on any other page
       paint();
       main.scrollTop = 0;
-      (narrow.matches && !topic ? listTitle : title).focus({ preventScroll: true });
+      (narrow.matches && !to.topic ? listTitle : title).focus({ preventScroll: true });
     },
-    refresh,
+    topic: () => (place && place.topic) || "",
+    refresh: () => { refreshSettings(); load(); },
+    people: load,
+    seen: () => data && topicRead(place.topic),
   };
 }

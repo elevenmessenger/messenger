@@ -164,7 +164,7 @@ import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, ma
 import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
 import { initialThreadId, openInitialMessageLink, openInitialNotes, forgetTap, listenForTaps } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
-import { openAdmin, closeAdmin, startAdmin, adminFrame, adminRoleChecked } from "/static/adminway.js"; // Admin: the page, and the frames only admins get
+import { openAdmin, closeAdmin, startAdmin, adminFrame, adminRoleChecked, readingReports, stillWaiting } from "/static/adminway.js"; // Admin: the page, and the frames only admins get
 import { wireMediaView, openMediaView, closeMediaView, mediaInvalidate, mediaModerationChanged } from "/static/mediaview.js"; // Media/Links/Docs overlay
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
@@ -175,6 +175,7 @@ import { begin as perfBegin, afterPaint, sinceLoad } from "/static/perf.js"; // 
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
 import { parseInviteFragment, buildInviteLink, parseInviteLink } from "/static/invite.js";
 import { joinLinksBridge } from "/static/joinlinksbridge.js";
+import { adminAuth, peopleBridge, people, meet, removeFromSpace, banFromSpace } from "/static/peoplebridge.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
 import { homeOrigin } from "/static/homeorigin.js";
@@ -226,9 +227,9 @@ Object.assign(verbs, {
   loadBlobBytes, chatAppFor, chatAppLoadOlder, stashAppPane,
   resolveRename, showList, paintHeaderAvatar,
   loadTiers, setNickname, syncThreadKeysToSW,
-  inviteSomeone, resolveAppThread, billingDate, levelPrice, inviteAllowed,
+  inviteSomeone, resolveAppThread, markThreadRead, billingDate, levelPrice, inviteAllowed,
   decryptRosterLabels, openThreadById, seedAppState, welcomePending, isAdmin,
-  removeFromSpace, banFromSpace,
+  removeFromSpace, banFromSpace, loadRoster,
   cacheTiersRaw, existingDM, createThread,
   manageGroupApps, openSpaceApp, openInView, openAdmin, closeAdmin,
 });
@@ -2454,8 +2455,10 @@ async function applyThreads(r) {
         // sent it, or replying elsewhere means you read it), and app events
         // only light it if the app says so. A silent app event neither lights
         // nor clears — an earlier lit dot stays lit, matching the live path.
-        if (t.id !== activeId) {
-          if ((t.last_at || 0) <= readMarks[t.id] || ownMessage(payload, myUserId, session.name)) {
+        // 🤖 Admin's line about a report is written by whichever of its admin's
+        // browsers is open, so there "your own" still counts as unread.
+        if (t.id !== activeId && !stillWaiting(t.id)) {
+          if ((t.last_at || 0) <= readMarks[t.id] || (ownMessage(payload, myUserId, session.name) && payload.type !== "admin.report")) {
             unread[t.id] = false;
           } else if (payload.type === "reaction" || payload.type === "threadconvert") {
             // Someone reacting, or tidying a chain into a thread, never lights
@@ -5966,9 +5969,7 @@ setElevenTour(async () => {
 
 // The setup conversation's host bridge (docs/conversational-onboarding.md): the
 // script is a host-level feature like the tour, and these are the real-world
-// capabilities it drives. Admin writes authenticate with the member's own device
-// token — the server accepts it because their user holds the admin role.
-const adminAuth = () => ({ Authorization: "Bearer " + session.token, "Content-Type": "application/json" });
+// capabilities it drives.
 // hookIngestURL: where a webhook's requests land — the in.<host> ingest origin
 // (docs/webhooks.md), derived from the page host so custom domains follow.
 // The server can override the derivation via ingest_base on /api/hooks/service
@@ -6017,34 +6018,6 @@ async function saveGroupSettings(patch) {
     return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
   } catch {
     return "error";
-  }
-}
-// Remove / remove-and-ban a member (issue #578) — shared by the Admin app's
-// report queue (via the bridge below) and the profile card's admin rungs (via
-// the verbs seam). Both endpoints are admin-gated server-side; r.ok is the
-// caller's only signal.
-async function removeFromSpace(uid) {
-  try {
-    const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/remove`, {
-      method: "POST", body: JSON.stringify({ member: true }), // not just an invite
-      headers: adminAuth(),
-    });
-    if (r.ok) await loadRoster();
-    return r.ok;
-  } catch {
-    return false;
-  }
-}
-async function banFromSpace(uid) {
-  try {
-    const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
-      method: "POST",
-      headers: adminAuth(),
-    });
-    if (r.ok) await loadRoster();
-    return r.ok;
-  } catch {
-    return false;
   }
 }
 // The bridge owns auth and encryption; the donation app never sees either.
@@ -6244,37 +6217,8 @@ setSetupBridge({
       return false;
     }
   },
-  // ---- Moderation (issue #578): report queue + audit log ----
-  // The Admin app is pure UI; everything key- or name-shaped happens here.
-  // Each queue row's content blob is sealed to THIS admin's key — openSealed
-  // with our private key is the only place it ever becomes words.
-  reports: async () => {
-    try {
-      const r = await fetch("/api/admin/reports", { headers: adminAuth() });
-      if (!r.ok) return null;
-      const { reports } = await r.json();
-      for (const rep of reports) {
-        rep.reporter_name = rosterLabel(rep.reporter_id) || "A former member";
-        rep.reported_name = rosterLabel(rep.reported_id) || "A former member";
-        rep.resolved_name = rep.resolved_by ? rosterLabel(rep.resolved_by) || "an admin" : "";
-        rep.thread_name = rep.thread_id ? threadName[rep.thread_id] || "" : "";
-        rep.invited_by_name = rep.invited_by ? rosterLabel(rep.invited_by) || "a former member" : "";
-        rep.reported_gone = !roster.some((x) => x.user_id === rep.reported_id);
-        if (rep.blob && session.userPriv) {
-          try {
-            rep.content = await openSealed(rep.blob, session.userPriv);
-          } catch {
-            rep.content = null; // wasn't sealed to me at filing time — unknown cause
-          }
-        }
-        delete rep.blob;
-      }
-      return reports;
-    } catch {
-      return null;
-    }
-  },
-  ...joinLinksBridge({ adminAuth, loadThreads }), // joinlinksbridge.js
+  ...peopleBridge, // peoplebridge.js: people, reports, the audit log
+  ...joinLinksBridge({ adminAuth, loadThreads, people }), // joinlinksbridge.js
   resolveReport: async (id, action) => {
     try {
       const r = await fetch(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, {
@@ -6287,27 +6231,12 @@ setSetupBridge({
       return false;
     }
   },
-  audit: async (before) => {
-    try {
-      const r = await fetch(`/api/admin/audit${before ? `?before=${encodeURIComponent(before)}` : ""}`, {
-        headers: adminAuth(),
-      });
-      if (!r.ok) return null;
-      const { entries } = await r.json();
-      for (const e of entries) {
-        e.actor_name = e.actor_id === "console" ? "Admin console" : rosterLabel(e.actor_id) || "A former admin";
-        e.subject_name = e.subject_id ? rosterLabel(e.subject_id) || "a former member" : "";
-      }
-      return entries;
-    } catch {
-      return null;
-    }
-  },
   // Warn: the words travel as an ordinary E2EE DM from THIS admin with a
   // `warn` flag inside the ciphertext; the server records only that the rung
   // was used (the audit entry) — never what was said.
   warnUser: async (uid, text, reportId) => {
     try {
+      meet(uid);
       const dm = existingDM(uid);
       const tid = dm ? dm.id : await createThread([uid], { group: false });
       if (!threadKeys[tid]) await loadThreads();
@@ -6326,8 +6255,6 @@ setSetupBridge({
       return false;
     }
   },
-  banFromSpace,
-  removeFromSpace,
   removeFromThread: async (threadId, uid) => {
     try {
       const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/remove`, {
@@ -6762,35 +6689,47 @@ setSetupBridge({
   // Create an admin-granting invite. The claimer can either join as a new
   // member or claim it on their existing account to get promoted to admin.
   // Returns {link} or null on failure.
-  createAdminInvite: async () => {
+  createAdminInvite: () => mintInvite({ grants_admin: true }),
+  // 🤖 A new link for someone who hasn't used theirs. An invite into a chat of
+  // mine has to carry that chat's key, so it's made again the same way.
+  resendInvite: async (uid) => {
+    const dm = existingDM(uid);
     try {
-      const { randomSecret, deriveInvite } = await import("/static/crypto.js");
-      const T = randomSecret();
-      const { id, claimHash } = await deriveInvite(T);
-      const res = await fetch("/api/admin/key-invites", {
-        method: "POST",
-        headers: adminAuth(),
-        body: JSON.stringify({
-          label: "",
-          user_id: "",
-          id,
-          wrapped: "",
-          claim_hash: claimHash,
-          agent: false,
-          grants_admin: true,
-        }),
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      if (!data.ok) return null;
-      // No sealed payload on an admin-granting invite, so its branding key
-      // stays in the fragment even when the link is short.
-      return { link: buildInviteLink({ origin: location.origin, shortLinks, T, b: brandingB || "" }) };
+      return dm ? { link: await resendInvite(dm.id) } : await mintInvite({ user_id: uid });
     } catch {
       return null;
     }
   },
 });
+
+// mintInvite makes a single-use link with no chat behind it.
+async function mintInvite({ user_id = "", grants_admin = false }) {
+  try {
+    const T = randomSecret();
+    const { id, claimHash } = await deriveInvite(T);
+    const res = await fetch("/api/admin/key-invites", {
+      method: "POST",
+      headers: adminAuth(),
+      body: JSON.stringify({
+        label: "",
+        user_id,
+        id,
+        wrapped: "",
+        claim_hash: claimHash,
+        agent: false,
+        grants_admin,
+      }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data.ok) return null;
+    // No sealed payload on an admin-granting invite, so its branding key
+    // stays in the fragment even when the link is short.
+    return { link: buildInviteLink({ origin: location.origin, shortLinks, T, b: brandingB || "" }) };
+  } catch {
+    return null;
+  }
+}
 
 // First run: the instance's admin lands in a conversation with Eleven that walks
 // setup (name, space name, email, photo, invites, the key backup) — chat-first,
@@ -8110,7 +8049,7 @@ function connectWS() {
       const at = threads.find((x) => x.id === tid);
       if (at) at.last_at = msg.created_at || Math.floor(Date.now() / 1000);
       // Watching the app live counts as reading — advance the synced watermark.
-      if (tid === activeId && document.hasFocus()) markThreadRead(tid);
+      if ((tid === activeId && document.hasFocus()) || readingReports(tid)) markThreadRead(tid);
       renderThreadList();
       return;
     }

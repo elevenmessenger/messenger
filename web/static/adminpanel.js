@@ -13,6 +13,7 @@
 import { namespace, setupBridge } from "./apps.js";
 import { announceNew } from "./adminnotes.js";
 import { GONE } from "./admintopics.js";
+import { showInviteLink } from "./invitelink.js";
 import { joinLinksSection } from "./adminpanel-joinlinks.js";
 import { levelsSection } from "./adminpanel-levels.js";
 import { reportsSection } from "./adminpanel-reports.js";
@@ -717,70 +718,12 @@ export function render(state, el, ctx) {
       return;
     }
     flash(delegateStatus, "");
-    showInviteModal(result.link, "Admin invite");
+    showInviteLink(result.link, "Admin invite", (ctx.imports || {}).qrCanvas);
   };
 
-  // Modal for displaying invite link (QR + link, same as the web admin console)
-  const showInviteModal = (link, title) => {
-    const { qrCanvas } = ctx.imports || {};
-    const backdrop = document.createElement("div");
-    backdrop.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:9999";
-    const card = document.createElement("div");
-    card.style.cssText = "background:var(--panel);border-radius:12px;padding:24px;max-width:320px;box-shadow:0 10px 40px rgba(0,0,0,0.3)";
-    const h = document.createElement("h3");
-    h.textContent = title || "Admin invite";
-    h.style.cssText = "margin:0 0 12px;font-size:18px;font-weight:700";
-    card.appendChild(h);
-    if (qrCanvas) {
-      const qrDiv = document.createElement("div");
-      qrDiv.style.cssText = "text-align:center;margin:16px 0";
-      try {
-        qrDiv.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
-      } catch {
-        qrDiv.textContent = "Link too long for QR";
-      }
-      card.appendChild(qrDiv);
-    }
-    const linkBox = document.createElement("div");
-    linkBox.style.cssText = "background:color-mix(in srgb,var(--ink) 5%,transparent);border-radius:8px;padding:12px;font-size:11px;font-family:monospace;word-break:break-all;color:var(--muted);margin:12px 0;cursor:pointer";
-    linkBox.textContent = link;
-    linkBox.title = "Tap to select";
-    linkBox.onclick = () => {
-      const range = document.createRange();
-      range.selectNodeContents(linkBox);
-      window.getSelection().removeAllRanges();
-      window.getSelection().addRange(range);
-    };
-    card.appendChild(linkBox);
-    const btnRow = document.createElement("div");
-    btnRow.style.cssText = "display:flex;gap:8px;margin-top:16px";
-    const copyBtn = document.createElement("button");
-    copyBtn.textContent = "Copy";
-    copyBtn.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(link);
-        copyBtn.textContent = "Copied ✓";
-        setTimeout(() => (copyBtn.textContent = "Copy"), 2000);
-      } catch {
-        copyBtn.textContent = "Select above to copy";
-      }
-    };
-    const closeBtn = document.createElement("button");
-    closeBtn.className = "secondary";
-    closeBtn.textContent = "Done";
-    closeBtn.onclick = () => backdrop.remove();
-    btnRow.append(copyBtn, closeBtn);
-    card.appendChild(btnRow);
-    backdrop.appendChild(card);
-    document.body.appendChild(backdrop);
-    backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) backdrop.remove();
-    });
-  };
-
-  // Deliberately NOT here: inviting people (part of the main chat experience —
-  // the + menu) and the member list (people show up in New chat). The panel is
-  // for what ONLY an admin can touch.
+  // Deliberately NOT here: the member list and inviting people. On the page
+  // they're People (adminpeoplepage.js); the panel is for what ONLY an admin
+  // can touch.
 
   // 🤖 For the page: a report or a request to join has just come in.
   return () => {
