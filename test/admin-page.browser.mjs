@@ -38,9 +38,9 @@ async function tap({ ctx }, data, shut) {
 }
 
 // what's in a panel: its headings, and how many things there are to use. Not
-// what the page has pages of its own for (admin-reports, admin-invites and
-// admin-settings.browser.mjs).
-const OWN = ["reports", "invites", "profile", "server"].map((t) => `[data-topic="${t}"]`).join();
+// what the page has pages of its own for (admin-reports, admin-invites,
+// admin-settings and admin-apps.browser.mjs).
+const OWN = ["reports", "invites", "profile", "server", "apps"].map((t) => `[data-topic="${t}"]`).join();
 const inside = (page, root) => page.evaluate(([root, own]) => {
   const its = (what) => [...document.querySelector(root).querySelectorAll(what)].filter((x) => !x.closest(own));
   return { heads: its("h2").map((x) => x.textContent), uses: its("input, select, textarea, button").length };

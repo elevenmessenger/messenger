@@ -409,6 +409,13 @@ Frontend module layout:
   open). Words and rules in `adminspacewords.js` (pure, tested); what they read and
   save is in `settingsbridge.js`, split out of `shell.js` and used by the old panel
   and the setup conversation too. Browser suite: `test/admin-settings.browser.mjs`.
+- 🤖 `adminappspage.js` + `adminbotspage.js` — Admin's Apps and bots: what members
+  can use and make, the bots (`#admin/apps/bots`, `bot-<id>`, `new`) and the
+  installed apps (`installed`, `app-<name>`, `paste`). Words and addresses in
+  `adminappswords.js` (pure, tested); what they ask the server is in
+  `adminappsbridge.js`, where a bot's link is made in the browser. Admin's own
+  chat, and the iPhone and Mac apps, still show `adminpanel.js`'s sections.
+  Browser suite: `test/admin-apps.browser.mjs`.
 - 🤖 `sealedbranding.js` — the space's name, description, photo and contact, sealed
   or not (`docs/no-plaintext.md`), for everything that reads or changes them. Any
   admin can seal, unseal or change them, so each change starts from a fresh read

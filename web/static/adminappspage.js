@@ -51,7 +51,7 @@ export function appsPage({ bridge, store, installed }) {
     ]), head(A.SET_UP), rows([
       row({ href: "#admin/apps/" + A.BOTS, title: "Bots", end: count(botsOf(data).length) }),
       row({ href: "#admin/apps/" + A.APPS, title: A.INSTALLED, end: installed.got && count(installed.got.apps.length) }),
-      row({ key: "hooks", title: A.HOOKS, onclick: () => openAppThread("webhooks") }),
+      row({ key: "hooks", title: A.HOOKS, goes: true, onclick: () => openAppThread("webhooks") }),
     ]));
   };
   return { box, paint: (d) => { data = d || data; paint(); }, show: (here) => { done.textContent = ""; if (here) installed.read(); } };

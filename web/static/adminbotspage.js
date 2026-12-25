@@ -80,9 +80,10 @@ export function botPage({ bridge, reload, leave }) {
   const again = h("button", { type: "button", class: "secondary", hidden: true, onclick: () => open() }, "Try again");
   const said = h("p", { class: "admindone", role: "status" }); // beside Save, which is a long way down
   const box = h("div", null, done, again, note, linkBox, form, said, h("div", { style: "height:24px" }), acts);
-  let data = null, id = "", was = null, made = null;
+  let data = null, id = "", shown = "", was = null, made = null, turn = 0;
   const { ask, asking, drop } = asker({ acts, done, paint: () => paint() });
   const find = () => data && botsOf(data).find((p) => p.id === id);
+  const halfWritten = () => !!was && JSON.stringify(fields.read()) !== JSON.stringify(was);
 
   // showLink: the secret in it isn't kept, so this is the only time.
   const showLink = (link) => {
@@ -102,11 +103,11 @@ export function botPage({ bridge, reload, leave }) {
 
   // open reads what it's told now.
   const open = async () => {
-    const mine = id;
+    const mine = ++turn;
     again.hidden = true;
     done.textContent = "";
-    const [config, catalog] = await Promise.all([botConfig(mine), models()]);
-    if (id !== mine) return;
+    const [config, catalog] = await Promise.all([botConfig(id), models()]);
+    if (turn !== mine) return;
     if (!config) {
       done.textContent = LOAD;
       again.hidden = false;
@@ -146,7 +147,7 @@ export function botPage({ bridge, reload, leave }) {
         done.textContent = "";
         const r = await newBotLink(p.id);
         busy = false;
-        if (id !== p.id) return;
+        if (shown !== p.id) return;
         if (!r) { done.textContent = FAILED; await reload(); return done.focus(); } // it may have joined since
         showLink(r.link);
         linkBox.querySelector("button").focus();
@@ -162,15 +163,18 @@ export function botPage({ bridge, reload, leave }) {
     box, up: { href: "#admin/apps/" + A.BOTS, title: "Bots" },
     paint: (d) => { data = d; paint(); },
     show: (bot) => {
-      if (bot === id) return;
-      id = bot;
+      if (bot === shown) return;
+      shown = bot;
       drop();
-      was = null;
-      form.hidden = linkBox.hidden = true;
+      linkBox.hidden = true;
       linkBox.replaceChildren();
       said.textContent = "";
+      if (!bot || (bot === id && halfWritten())) return paint(); // id stays, and so does what's half-written
+      id = bot;
+      was = null;
+      form.hidden = again.hidden = true;
+      done.textContent = "";
       acts.replaceChildren();
-      if (!id) return;
       paint();
       if (made && made.id === id && find()) showLink(made.link);
       made = null;

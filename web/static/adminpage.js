@@ -237,7 +237,8 @@ export function mount(page) {
     const at = TOPICS.find((t) => t.id === topic);
     const list = narrow.matches && !topic;
     const own = OWN.includes(topic);
-    const from = its(place), alone = from === files || (from === space && topic !== "apps"); // these need nothing from data
+    const from = its(place);
+    const alone = from === files || (from === space && topic !== "apps"); // these need nothing from data
     const ready = one === repair || ((alone || !!data) && (!from || !!from.got));
     page.dataset.topic = topic;
     title.textContent = (one && one.name()) || at.title;
