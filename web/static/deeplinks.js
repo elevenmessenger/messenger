@@ -4,6 +4,7 @@ import { session, activeId, appThreadView } from "/static/shellstate.js";
 import { verbs } from "/static/shellverbs.js";
 import { jumpToMessage } from "/static/searchui.js";
 import { noteInAddress, noteTapped } from "/static/adminnotes.js";
+import { closeAdmin, openAdmin } from "/static/adminway.js";
 
 // The thread id from a deep-link fragment (#thread=<id>), or null. Kept in the
 // fragment (not a query) so it never reaches the server — see sw.js.
@@ -47,12 +48,25 @@ export async function openInitialMessageLink() {
   }
 }
 
+// 🤖 listenForTaps: a notification tapped while a tab is already open. The
+// service worker can't navigate a live page, so it tells us what to open.
+export function listenForTaps() {
+  if (!navigator.serviceWorker) return;
+  navigator.serviceWorker.addEventListener("message", ({ data }) => {
+    if (!data) return;
+    if (data.type === "open-thread" && data.thread) verbs.openThreadById(data.thread);
+    if (data.type === "open-notes") openNotes(data.note);
+    if (data.type === "open-admin") openAdmin(data.topic);
+  });
+}
+
 // 🤖 A tapped "What's new" notification: Admin's Chat view, where the notes
 // are, with the one it was about in it. The service worker tells a page that's
 // already open, or puts it in the address of a new one.
 export async function openNotes(id) {
   const thread = verbs.isAdmin() && (await verbs.resolveAppThread("admin"));
   if (!thread) return;
+  closeAdmin();
   noteTapped(id);
   forgetTap();
   appThreadView[thread] = "chat";

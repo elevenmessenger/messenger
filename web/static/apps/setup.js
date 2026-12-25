@@ -11,7 +11,7 @@
 // the flow may name) and the io wiring the engine to eleven.js's feel (pacing,
 // persistence) and shell.js's setup bridge (setSetupBridge). Like /tutorial it
 // must work with no AI and no bot at all (a fresh instance has neither).
-import { defineApp, namespace, setupBridge, awaitAnswer, cancelAnswer, hasAnswerWaiter, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
+import { defineApp, namespace, setupBridge, awaitAnswer, cancelAnswer, hasAnswerWaiter, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
 import { makeSay, makeLiveSay, sayEvents, sayBubble } from "../eleven.js";
 import { runFlow } from "../flow.js";
 import SETUP_FLOW from "../setup.flow.js";
@@ -182,7 +182,7 @@ function verb(name, args, env) {
     case "deferBackupReminders":
       return bridge.deferBackupReminders && bridge.deferBackupReminders();
     case "openAdmin":
-      return openAppThread("admin");
+      return bridge.openAdmin();
     case "openInvite":
       // Lazily: newchat.js is browser-only (absolute /static imports), and
       // this module also loads under Node for the flow tests.

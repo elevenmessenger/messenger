@@ -376,6 +376,12 @@ Frontend module layout:
 - 🤖 `adminnotes.js` — release notes posted into Admin's Chat view: which, and only
   once (rules pure, tested). The iPhone's half: `AdminNotes.swift`. Browser suite:
   `test/admin-notes.browser.mjs`.
+- 🤖 `adminway.js` + `adminpage.js` — Admin as a page of its own over the chats, at
+  `#admin` and `#admin/<topic>` (`admintopics.js`): the first is every way in and
+  out, losing the role while it's open, and the frames only admins get; the second
+  is the page (lazy), showing `adminpanel.js` one topic at a time. Inside the
+  iPhone and Mac apps `openAdmin()` still opens the thread's panel. Browser suite:
+  `test/admin-page.browser.mjs`.
 - 🤖 `signout.js` — what someone is asked before signing out of a space: saved,
   the only device, or neither (rules pure, tested).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier

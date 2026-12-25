@@ -1,7 +1,9 @@
 // The Admin app — the in-app replacement for the /admin console page
 // (docs/conversational-onboarding.md §2). Admin-only: it's system-scope (never
-// offered in the Apps menu); the ways in are the `/admin` command and the setup
-// conversation's "Open admin" chip, both gated on the caller's role.
+// offered in the Apps menu). The ways in (`/admin`, the setup conversation's
+// "Open admin" chip, the palette, New chat) are gated on the caller's role and
+// open Admin's page, adminway.js. This thread is its chat, and what the iPhone
+// and Mac apps show.
 //
 // Like the setup conversation (and unlike ordinary mini-apps), this is a
 // HOST-OWNED surface: instance settings are real server state, not thread
@@ -14,7 +16,7 @@
 // 🤖 This module is the registration only (events, /admin, chatMessage), so
 // it stays cheap to load at boot; the settings panel itself lives in
 // adminpanel.js and is fetched the first time an admin opens it.
-import { defineApp, setupBridge, registerFloorCommand, openAppThread, lazyRender } from "../apps.js";
+import { defineApp, setupBridge, registerFloorCommand, lazyRender } from "../apps.js";
 import { ICON_WRENCH } from "../icons.js";
 
 // /admin works from any chat (like /tutorial): gated on the caller's role, it
@@ -27,7 +29,7 @@ registerFloorCommand("/admin", {
       reply({ text: "Only this space's admins can open the admin panel." });
       return;
     }
-    openAppThread("admin");
+    bridge.openAdmin();
   },
 });
 

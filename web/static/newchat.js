@@ -97,8 +97,7 @@ export function showNewChat(startMode) {
   // admins get its row in the Apps section all the same — the discoverable way
   // in, beyond the /admin command. Empty for everyone else. Deliberately exempt
   // from the apps gate: Admin is how an admin switches apps back on. Webhooks
-  // (also system-scope, also admin-only — docs/webhooks.md) rides the same row
-  // logic.
+  // (also system-scope and admin-only: docs/webhooks.md) rides the same rows.
   const adminApps = verbs.isAdmin()
     ? [
         { name: "admin", title: "Admin", glyph: "🛠️", logo: ICON_WRENCH },
@@ -117,6 +116,7 @@ export function showNewChat(startMode) {
     b.append(g, nm);
     b.onclick = async () => {
       backdrop.remove();
+      if (app.name === "admin") return verbs.openAdmin();
       // A personal copy that already exists opens directly — the common,
       // repeat case stays one tap. With the full places UI (PLACES_UI), an
       // app you've never opened lands in the Apps sheet FOCUSED on it

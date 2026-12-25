@@ -12,6 +12,7 @@
 // companion Chat view — see adminnotes.js.
 import { namespace, setupBridge } from "./apps.js";
 import { announceNew } from "./adminnotes.js";
+import { GONE } from "./admintopics.js";
 import { joinLinksSection } from "./adminpanel-joinlinks.js";
 import { levelsSection } from "./adminpanel-levels.js";
 import { reportsSection } from "./adminpanel-reports.js";
@@ -139,14 +140,27 @@ export function render(state, el, ctx) {
   root.className = N.cls("root");
   el.appendChild(root);
   if (!bridge) return;
+  // 🤖 Someone who has stopped being an admin keeps this thread, and nothing
+  // the panel had opened (adminway.js draws it again when that happens).
+  if (bridge.notAdmin()) {
+    const gone = document.createElement("p");
+    gone.className = N.cls("gone");
+    gone.textContent = GONE;
+    root.appendChild(gone);
+    return;
+  }
 
   // Post any release notes that shipped since the last visit into the Chat
-  // view (this thread's read-only stream) — see adminnotes.js.
-  announceNew(ctx);
+  // view (this thread's read-only stream) — see adminnotes.js. Admin's page
+  // (adminpage.js) draws this panel with no thread behind it.
+  if (ctx.threadId) announceNew(ctx);
 
-  const section = (title) => {
+  // 🤖 topic: which of the page's topics it belongs to (admintopics.js). The
+  // thread's own panel shows them all, one after another.
+  const section = (title, topic) => {
     const s = document.createElement("div");
     s.className = N.cls("group");
+    s.dataset.topic = topic;
     const h = document.createElement("h2");
     h.className = N.cls("eyebrow");
     h.textContent = title;
@@ -198,6 +212,7 @@ export function render(state, el, ctx) {
   // their effect the moment you type.
   const preview = document.createElement("div");
   preview.className = N.cls("preview");
+  preview.dataset.topic = "profile";
   const previewGlyph = document.createElement("div");
   previewGlyph.className = N.cls("preview-glyph");
   previewGlyph.textContent = "💬";
@@ -219,6 +234,7 @@ export function render(state, el, ctx) {
   root.appendChild(preview);
   const previewCaption = document.createElement("div");
   previewCaption.className = N.cls("preview-caption");
+  previewCaption.dataset.topic = "profile";
   previewCaption.textContent = "What people see when you invite them";
   root.appendChild(previewCaption);
 
@@ -241,7 +257,7 @@ export function render(state, el, ctx) {
   };
 
   // ---- This space: name + contact, saved together -------------------------
-  const space = section("This space");
+  const space = section("This space", "profile");
   const nameRow = document.createElement("div");
   nameRow.className = N.cls("row");
   const nameLabel = document.createElement("label");
@@ -306,7 +322,7 @@ export function render(state, el, ctx) {
   };
 
   // ---- Permissions ---------------------------------------------------------
-  const perms = section("Permissions");
+  const perms = section("Permissions", "invites");
   const invCheck = switchRow(perms, "Members can invite people");
   const permsStatus = statusLine(perms);
 
@@ -321,13 +337,13 @@ export function render(state, el, ctx) {
     }
   };
 
-  joinLinksSection(kit);
+  const repaintJoins = joinLinksSection(kit);
 
   // ---- Privacy: sealed branding (docs/no-plaintext.md) ------------------------
   // One switch: lock the space's name, description, photo, and admin contact
   // into a sealed blob only link-holders can open. The shell does all crypto;
   // this is pure UI over bridge.brandingSeal/brandingUnseal.
-  const sealSec = section("Privacy");
+  const sealSec = section("Privacy", "profile");
   const sealDesc = document.createElement("p");
   sealDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
   sealDesc.textContent =
@@ -369,7 +385,7 @@ export function render(state, el, ctx) {
   // The per-instance gates (default on). Each switch is one partial write;
   // the server enforces the gate — these entry points just follow suit on
   // members' next load.
-  const featSec = section("Features");
+  const featSec = section("Features", "apps");
   const featDesc = document.createElement("p");
   featDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
   featDesc.textContent =
@@ -425,10 +441,10 @@ export function render(state, el, ctx) {
 
   levelsSection(kit);
 
-  reportsSection(kit);
+  const repaintReports = reportsSection(kit);
 
   // ---- Updates ---------------------------------------------------------------
-  const updSec = section("Updates");
+  const updSec = section("Updates", "server");
   const updDesc = document.createElement("p");
   updDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
   updDesc.textContent =
@@ -577,7 +593,7 @@ export function render(state, el, ctx) {
   };
 
   // ---- Photo ----------------------------------------------------------------
-  const photoSec = section("Photo");
+  const photoSec = section("Photo", "profile");
   const photoRow = document.createElement("div");
   photoRow.className = N.cls("row");
   const photoImg = document.createElement("img");
@@ -678,7 +694,7 @@ export function render(state, el, ctx) {
   };
 
   // ---- Delegate admin role -------------------------------------------------
-  const delegateSec = section("Delegate admin role");
+  const delegateSec = section("Delegate admin role", "invites");
   const delegateDesc = document.createElement("p");
   delegateDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
   delegateDesc.textContent = "Create a link someone can use to join as admin, or to claim admin role on their existing account.";
@@ -765,4 +781,10 @@ export function render(state, el, ctx) {
   // Deliberately NOT here: inviting people (part of the main chat experience —
   // the + menu) and the member list (people show up in New chat). The panel is
   // for what ONLY an admin can touch.
+
+  // 🤖 For the page: a report or a request to join has just come in.
+  return () => {
+    repaintJoins();
+    repaintReports();
+  };
 }

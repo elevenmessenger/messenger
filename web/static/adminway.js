@@ -1,0 +1,213 @@
+// 🤖 adminway.js: the way into Admin on the web, and out of it again.
+//
+// Admin is a page of its own over the chats, at #admin or #admin/<topic>, so
+// the browser's Back, a reload and a tapped notification all land where they
+// should. What's in the page is adminpage.js, fetched the first time it opens.
+// This half is small and loaded with the chats: opening and closing, what
+// happens when someone stops being an admin, and the live frames only admins
+// get.
+//
+// Inside the iPhone and Mac apps (window.__lchatEmbed) there is no page: their
+// Admin is still the thread's panel, in a window of its own.
+import { encrypt } from "/static/crypto.js";
+import { openAppThread } from "/static/apps.js";
+import { injectStyles } from "/static/appmount.js";
+import { h } from "/static/dom.js";
+import { ICON_CHEVRON_LEFT } from "/static/icons.js";
+import { session, roster, myUserId, threadApp, threadKeys, activeId, unread, ws } from "/static/shellstate.js";
+import { verbs } from "/static/shellverbs.js";
+import { GONE, topicIn } from "/static/admintopics.js";
+
+const CHATS = "Back to chats";
+const LOAD = "This page couldn’t be loaded. Check your connection and try again.";
+
+let page = null; // the page, while it's open
+let shown = null; // what adminpage.js drew in it: { show(topic), refresh() }
+let told = ""; // the one line it shows instead: GONE or LOAD
+let behind = []; // what it covers, out of reach of the keyboard and screen readers
+let before = null; // what had the focus
+
+const styles = `
+/* isolation: the page covers the chats, never a sheet or a dialog. */
+.tt-body:has(> .adminpage) { position: relative; isolation: isolate; }
+.adminpage { position: absolute; inset: 0; z-index: 85; display: flex; background: var(--bg); color: var(--ink); text-align: left; }
+.adminpage [hidden] { display: none !important; }
+.adminpage-chats { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 6px 12px 6px 6px; background: none; color: var(--ink); }
+.adminpage-chats svg { width: 20px; height: 20px; }
+.adminpage-chats:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.adminpage :is(button, a, summary, select):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.adminpage-says { margin: auto; padding: 24px; max-width: 420px; text-align: center; }
+.adminpage-says p { margin: 0 0 18px; font-size: 16px; line-height: 1.45; text-wrap: pretty; }
+/* These take the focus so a screen reader starts there; nothing to press. */
+.adminpage :is(h1, p):focus { outline: none; }
+.adminpage-says div { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+`;
+
+export function backToChats() {
+  const arrow = h("span", { "aria-hidden": "true", style: "display:contents" });
+  arrow.innerHTML = ICON_CHEVRON_LEFT; // static, in-code
+  return h("button", { type: "button", class: "adminpage-chats", onclick: closeAdmin }, arrow, CHATS);
+}
+
+// openAdmin: every way in goes through here.
+export async function openAdmin(topic = "") {
+  if (window.__lchatEmbed) return openAppThread("admin");
+  const to = "#admin" + (topic ? "/" + topic : "");
+  if (location.hash !== to) history.pushState(null, "", to);
+  await follow();
+}
+
+export function closeAdmin() {
+  if (!page) return;
+  if (topicIn(location.hash) !== null) history.pushState(null, "", location.pathname + location.search);
+  takeDown();
+}
+
+// startAdmin, once the chats are up: the address may already ask for Admin,
+// and from here on the page follows it.
+export function startAdmin() {
+  if (window.__lchatEmbed) return;
+  window.addEventListener("popstate", follow);
+  return follow();
+}
+
+// follow makes the page match the address.
+async function follow() {
+  const topic = topicIn(location.hash);
+  if (topic === null) return takeDown();
+  if (!verbs.isAdmin()) {
+    if (page) return say(GONE);
+    // Someone who isn't an admin here has nothing to open.
+    return history.replaceState(null, "", location.pathname + location.search);
+  }
+  if (!page) putUp();
+  if (!shown) {
+    const mine = page;
+    let made;
+    try {
+      const m = await import("/static/adminpage.js");
+      if (page !== mine || !verbs.isAdmin()) return; // closed, or no longer an admin
+      if (shown) return shown.show(topicIn(location.hash) || "");
+      page.replaceChildren();
+      made = m.mount(page);
+    } catch (e) {
+      console.error("admin page:", e);
+      if (page === mine) say(LOAD, h("button", { type: "button", onclick: follow }, "Try again"));
+      return;
+    }
+    shown = made;
+    told = "";
+  }
+  shown.show(topicIn(location.hash) || "");
+}
+
+function putUp() {
+  const body = document.querySelector(".tt-body");
+  injectStyles("adminway", styles);
+  before = document.activeElement;
+  behind = [...body.children].filter((el) => !el.inert);
+  for (const el of behind) el.inert = true;
+  page = h("div", { class: "adminpage" });
+  body.append(page);
+  // Admin's own chat is where the release notes and the dot for a new report
+  // go, so it has to be there even for an admin who only ever uses this page.
+  Promise.resolve(verbs.resolveAppThread("admin")).catch(() => {});
+}
+
+function takeDown() {
+  if (!page) return;
+  page.remove();
+  page = shown = null;
+  told = "";
+  for (const el of behind) el.inert = false;
+  behind = [];
+  if (before && before.isConnected) before.focus();
+  before = null;
+}
+
+// say puts one line where the page was. Everything the page had opened goes.
+function say(text, again) {
+  shown = null;
+  told = text;
+  const line = h("p", { tabindex: "-1", role: "status" }, text);
+  page.replaceChildren(h("div", { class: "adminpage-says" }, line, h("div", null, again, h("button", { type: "button", class: again ? "secondary" : null, onclick: closeAdmin }, CHATS))));
+  line.focus();
+}
+
+// adminRoleChecked: the list of people has just been read again, and it says
+// who is an admin. Someone who no longer is loses the page and the reports it
+// had opened, and so does Admin's own chat if that's the one on screen.
+export function adminRoleChecked() {
+  const me = roster.find((e) => e.user_id === myUserId);
+  if (!me) return; // not read yet, or not this person's list
+  const admin = me.role === "admin";
+  if (page && admin === (told === GONE)) admin ? follow() : say(GONE);
+  const panel = document.querySelector("#thread-view .admin-root");
+  if (panel && threadApp[activeId] === "admin" && !!panel.querySelector(".admin-gone") === admin) verbs.renderActiveSurfaces();
+}
+
+function adminThread() {
+  return Object.keys(threadApp).find((id) => threadApp[id] === "admin");
+}
+
+// A banner while the tab is out of sight. Tapping it opens what it's about.
+function banner(title, body, topic) {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted" || document.visibilityState === "visible") return;
+  try {
+    const n = new Notification(title, { body, tag: "lchat-app-admin" });
+    n.onclick = () => { window.focus(); n.close(); openAdmin(topic); };
+  } catch {}
+}
+
+function repaint() {
+  verbs.renderActiveSurfaces();
+  if (shown) shown.refresh();
+}
+
+// adminFrame handles the frames only admins' connections get. False for any
+// other frame.
+export function adminFrame(msg) {
+  if (msg.type === "join_requested" || msg.type === "join_request_decided") {
+    // A new request lights the Admin thread's dot (and a hidden tab's banner);
+    // either frame repaints an open queue.
+    if (!verbs.isAdmin()) return true;
+    if (msg.type === "join_requested") {
+      const id = adminThread();
+      if (id && id !== activeId) {
+        unread[id] = true;
+        verbs.renderThreadList();
+      }
+      banner("Someone asked to join", "Their request is waiting in the Admin app.", "invites");
+    }
+    repaint();
+    return true;
+  }
+  if (msg.type === "report_filed") {
+    // A report just landed. If its queue is on screen it repaints; push covers
+    // the rest.
+    if (verbs.isAdmin()) repaint();
+    return true;
+  }
+  if (msg.type !== "report_notice") return false;
+  // The server's once-per-burst report signal (throttled server-side). The
+  // FRAME drives the dot and the hidden-tab banner — a self-posted bubble can't
+  // light your own dot — and one visible session writes the durable line into
+  // the Admin stream. Fully closed apps are covered by the plaintext push.
+  const id = adminThread();
+  if (id) {
+    unread[id] = true;
+    verbs.renderThreadList();
+  }
+  const n = Number(msg.n) || 1;
+  banner("New report", n > 1 ? `${n} reports are waiting for review.` : "A report is waiting for review.", "reports");
+  // Two visible devices of the same admin could both write the line — a rare,
+  // benign duplicate in a personal stream; the dot logic above is per-device
+  // and immune.
+  if (id && document.visibilityState === "visible" && threadKeys[id] && ws && ws.readyState === WebSocket.OPEN) {
+    const payload = { type: "admin.report", n, name: session.name || "", uid: myUserId, ts: Date.now() };
+    encrypt(threadKeys[id], payload)
+      .then((blob) => ws.send(JSON.stringify({ type: "msg", thread_id: id, blob })))
+      .catch(() => {});
+  }
+  return true;
+}

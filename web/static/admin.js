@@ -5,12 +5,12 @@ import { formatBytes } from "/static/format.js";
 import { fillModelSelect } from "/static/aimodels.js";
 import { ALREADY_JOINED, peopleSummary } from "/static/adminpeople.js";
 import { h } from "/static/dom.js";
+import { goToAdmin } from "/static/adminsignedin.js";
 
 const ADMIN_KEY = "lchat_admin_token";
 
 // The admin token authorises roster management only — it is NOT a decryption key.
-// There's no instance-wide chat key (each thread has its own); see
-// docs/threads-and-dms.md. The token rides in the #fragment so it isn't sent on load.
+// Each thread has its own (docs/threads-and-dms.md). It rides in the #fragment, never sent on load.
 const hash = new URLSearchParams(location.hash.slice(1));
 const fragToken = hash.get("token");
 if (fragToken) {
@@ -25,7 +25,7 @@ const console_ = document.getElementById("console");
 init();
 
 async function init() {
-  if (!adminToken) return show(locked);
+  if (!adminToken) return goToAdmin(() => show(locked));
 
   // Verify the token by hitting an admin-only endpoint.
   const res = await api("GET", "/api/admin/users");

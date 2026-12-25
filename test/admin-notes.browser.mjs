@@ -90,7 +90,11 @@ const view = (page) => page.evaluate(async () => {
   return `${s.threadApp[s.activeId] || "chat"} ${document.getElementById("thread-view").dataset.appView || ""}`.trim();
 });
 const copies = (page, id) => page.locator("#app-pane .msg").filter({ hasText: words(id) }).count();
-const openAdmin = (page) => page.evaluate(() => window.lchatPaletteRun("action", "admin"));
+// Admin's own chat, not the page that /admin opens (test/admin-page.browser.mjs).
+const openAdmin = (page) => page.evaluate(async () => {
+  const { verbs } = await import("/static/shellverbs.js");
+  await verbs.openThread(await verbs.resolveAppThread("admin"));
+});
 // there: on Admin's Chat view, the note visible, and still one of it later.
 async function there(page, id) {
   await until("Admin's Chat view", () => view(page), (v) => v === "admin chat");

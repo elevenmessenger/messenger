@@ -12,7 +12,7 @@ export function levelsSection({ bridge, section, statusLine, flash }) {
   // ---- Access levels ---------------------------------------------------------
   // Tiers server-side: named member sets, each with its own key held only by
   // its members (the shell does all crypto — this section is pure UI).
-  const levelsSec = section("Access levels");
+  const levelsSec = section("Access levels", "levels");
   const levelsDesc = document.createElement("p");
   levelsDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
   levelsDesc.textContent =

@@ -12,7 +12,7 @@ export function joinLinksSection({ bridge, N, section, statusLine, flash }) {
   // can't read anything; a request carries the joiner's name and note sealed
   // to each admin, opened by the shell (bridge.joinRequests). Approving puts
   // them on the roster and the space key reaches them like any new member's.
-  const jlSec = section("Join links");
+  const jlSec = section("Join links", "invites");
   const jlDesc = document.createElement("p");
   jlDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
   jlDesc.textContent =
@@ -179,7 +179,7 @@ export function joinLinksSection({ bridge, N, section, statusLine, flash }) {
 
   // New link: a label (who it's for), who gets in, and optional limits.
   const newRow = document.createElement("div");
-  newRow.className = N.cls("row");
+  newRow.className = `${N.cls("row")} ${N.cls("newlink")}`;
   const newLabel = document.createElement("input");
   newLabel.type = "text";
   newLabel.maxLength = 80;
@@ -274,4 +274,5 @@ export function joinLinksSection({ bridge, N, section, statusLine, flash }) {
     paintMode();
   };
   paintJoinLinks();
+  return paintJoinLinks;
 }

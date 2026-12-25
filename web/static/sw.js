@@ -177,7 +177,7 @@ async function handlePush(event) {
       badge: "/static/icon-192.png",
       tag: "lchat-report",
       renotify: true,
-      data: {},
+      data: { admin: "reports" },
     });
     return;
   } else if (data.joinreq) {
@@ -190,7 +190,7 @@ async function handlePush(event) {
       badge: "/static/icon-192.png",
       tag: "lchat-joinreq",
       renotify: true,
-      data: {},
+      data: { admin: "invites" },
     });
     return;
   } else if (data.release) {
@@ -297,7 +297,7 @@ async function handlePush(event) {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const { thread, note } = event.notification.data || {};
+  const { thread, note, admin } = event.notification.data || {};
   event.waitUntil(
     (async () => {
       // Clear any other lchat notifications too, so a single tap dismisses the
@@ -316,11 +316,13 @@ self.addEventListener("notificationclick", (event) => {
           if (thread) c.postMessage({ type: "open-thread", thread });
           // 🤖 "What's new": the page knows which thread is Admin; we don't.
           if (note) c.postMessage({ type: "open-notes", note });
+          // 🤖 A report, or someone asking to join: Admin, on that topic.
+          if (admin) c.postMessage({ type: "open-admin", topic: admin });
           return;
         }
       }
       if (self.clients.openWindow) {
-        const to = thread ? `#thread=${encodeURIComponent(thread)}` : note ? `#notes=${encodeURIComponent(note)}` : "";
+        const to = thread ? `#thread=${encodeURIComponent(thread)}` : note ? `#notes=${encodeURIComponent(note)}` : admin ? `#admin/${admin}` : "";
         return self.clients.openWindow("/" + to);
       }
     })()
