@@ -70,6 +70,12 @@ three review rounds couldn't make safe; the separate app needs no platform
 change at all. New spaces later get their bot the same way the platform
 creates the space — an app-held credential calling `carlos sidecars create`.
 
+🤖 Carloku stops a sidecar after an hour and starts it again, whatever it's
+doing, unless the app says otherwise (`-max-run`; `-no-hibernate` is about being
+idle and doesn't change it). Eleven's bots get a day (`BOTS_MAX_RUN` in
+`deploy/ops-carloku.sh`), so one that has got stuck is still freed.
+`./deploy/ops carloku bots-limit` gives that to a bots app made before this.
+
 **Still open in Phase 1:** where webhooks go. `lchat hooks run` serves
 `in.<host>`, two labels under the zone, which CARLOS's one-label host rule
 refuses for instance records; a webhook URL is handed to third parties, so
