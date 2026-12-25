@@ -18,6 +18,13 @@ export const styles = `
 .adminrow > .adminrow-tag { flex: none; padding: 2px 10px; border-radius: 99px; background: var(--bubble-them); font-size: 13px; }
 .adminrow > i { display: contents; }
 .adminrow > i svg { flex: none; width: 18px; height: 18px; color: var(--muted); transform: rotate(180deg); }
+.adminpage .adminpick { flex-wrap: wrap; }
+.adminpick > .adminrow-text { flex: 1 1 130px; }
+.adminpage .adminpick select { flex: none; width: auto; max-width: 100%; min-height: 40px; font-size: 15px; }
+.adminpage .adminrow.adminswitch { cursor: pointer; }
+.adminpage .adminswitch:has(:focus-visible) { outline: 2px solid var(--ink); outline-offset: -3px; }
+.adminform > label { display: block; margin: 0 4px 6px; font-size: 15px; font-weight: 600; }
+.adminpage .adminform > :is(input, textarea) { display: block; width: 100%; box-sizing: border-box; margin: 0 0 20px; font-size: 16px; }
 .adminpage h2.adminhead { margin: 0 4px 8px; font-size: 15px; font-weight: 600; }
 .adminpage .adminnote { margin: 0 4px 24px; font-size: 15px; line-height: 1.45; color: var(--muted); }
 .adminask { padding: 16px; line-height: 1.45; }
@@ -40,6 +47,14 @@ export function row({ key, href, onclick, face, title, sub, end, tag, danger }) 
   const attrs = { class: "adminrow" + (danger ? " danger" : ""), "data-key": key || href };
   return h("li", null, href ? h("a", { ...attrs, href }, inside) : onclick ? h("button", { ...attrs, type: "button", onclick }, inside) : h("div", attrs, inside));
 }
+// pick is a line with a list to choose from: [value, its words, can't be chosen].
+export const pick = (key, title, sub, choices, now, onchange) => h("li", null, h("label", { class: "adminrow adminpick" },
+  h("span", { class: "adminrow-text" }, title, sub && h("small", null, sub)),
+  h("select", { "data-key": key, onchange }, choices.map(([v, words, off]) => h("option", { value: String(v), selected: v === now, disabled: !!off }, words)))));
+// switchRow is a line that's a switch. input is the checkbox, made and kept by
+// whoever asks.
+export const switchRow = (input, title, sub) => h("li", null, h("label", { class: "adminrow adminswitch" },
+  h("span", { class: "adminrow-text" }, title, sub && h("small", null, sub)), h("span", { class: "admin-switch" }, input, h("span", { class: "knob" }))));
 export const rows = (items) => h("ul", { class: "adminrows" }, items);
 export const head = (text) => h("h2", { class: "adminhead" }, text);
 

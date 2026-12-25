@@ -175,6 +175,7 @@ import { begin as perfBegin, afterPaint, sinceLoad } from "/static/perf.js"; // 
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
 import { parseInviteFragment, buildInviteLink, parseInviteLink } from "/static/invite.js";
 import { joinLinksBridge } from "/static/joinlinksbridge.js";
+import { settingsBridge } from "/static/settingsbridge.js";
 import { adminAuth, peopleBridge, people, meet, removeFromSpace, banFromSpace } from "/static/peoplebridge.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
@@ -715,7 +716,7 @@ async function resealBranding(patch) {
   if (!serverBrandingSealed || !sealedBranding || !brandingB || !instanceKey) return "error";
   // Mirror the plaintext setter's 1–60 rule — the server can't see inside the
   // blob to enforce it, so the sealed path validates here.
-  if (patch.name !== undefined && (!patch.name.trim() || patch.name.length > 60)) return "invalid";
+  if (patch.name !== undefined && (!patch.name.trim() || [...patch.name].length > 60)) return "invalid";
   const next = { ...sealedBranding, ...patch };
   try {
     const bKey = await deriveBrandingKey(brandingB, brandingSalt);
@@ -764,7 +765,7 @@ async function sealServerPhoto(bytes, mime, alt) {
         avatar_sealed: bytesToB64url(await encryptBytes(bKey, bytes)),
       }),
     });
-    if (r.ok) sealedBranding = next;
+    if (r.ok) setSealedBranding(next);
     return r.ok;
   } catch {
     return false;
@@ -777,7 +778,9 @@ async function sealServerPhoto(bytes, mime, alt) {
 async function sealedServerAvatarURL() {
   if (!serverBrandingSealed || !sealedBranding || !brandingB) return null;
   try {
-    const resp = await fetch("/api/server-avatar");
+    // Not the browser's copy, which is kept a minute and may be from before
+    // the photo was sealed or changed.
+    const resp = await fetch("/api/server-avatar", { cache: "no-store" });
     if (!resp.ok) return null;
     const bKey = await deriveBrandingKey(brandingB, brandingSalt);
     const photo = await decryptBytes(bKey, b64urlToBytes(await resp.text()));
@@ -816,7 +819,7 @@ async function sealBrandingNow() {
       // gets no sealed replacement for (it must never serve readable bytes
       // behind the sealed flag). So a failed fetch aborts — nothing has been
       // written yet, and the admin just retries.
-      const resp = await fetch("/api/server-avatar");
+      const resp = await fetch("/api/server-avatar", { cache: "no-store" });
       if (!resp.ok) return "error";
       branding.avatar_mime = resp.headers.get("Content-Type") || "image/jpeg";
       const bytes = new Uint8Array(await resp.arrayBuffer());
@@ -6219,6 +6222,7 @@ setSetupBridge({
   },
   ...peopleBridge, // peoplebridge.js: people, reports, the audit log
   ...joinLinksBridge({ adminAuth, loadThreads, people }), // joinlinksbridge.js
+  ...settingsBridge({ sealed: () => serverBrandingSealed, save: saveGroupSettings }), // settingsbridge.js: the space's settings
   resolveReport: async (id, action) => {
     try {
       const r = await fetch(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, {
@@ -6288,31 +6292,6 @@ setSetupBridge({
   },
   setGroupName: (name) => saveGroupSettings({ name }),
   setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
-  // The admin panel saves name + contact together (one Save for the section);
-  // the description rides along to its own endpoint (also fed by the /admin
-  // console and the About-this-space sheet). Omitting it leaves it unchanged.
-  saveSpace: async ({ name, email, description }) => {
-    // Sealed: one re-seal carries the whole set — there is no separate
-    // plaintext description endpoint to hit (it 409s while sealed).
-    if (serverBrandingSealed) {
-      const patch = { name, admin_email: email };
-      if (description !== undefined) patch.description = description;
-      return resealBranding(patch);
-    }
-    const r = await saveGroupSettings({ name, admin_email: email });
-    if (description === undefined) return r;
-    try {
-      const d = await fetch("/api/group-description", {
-        method: "POST",
-        headers: adminAuth(),
-        body: JSON.stringify({ description }),
-      });
-      if (r !== "ok") return r; // the trio's failure is the headline
-      return d.ok ? "ok" : d.status === 400 ? "invalid" : "error";
-    } catch {
-      return "error";
-    }
-  },
   // Adopt a photo the admin just SENT in the chat as the server photo: fetch +
   // decrypt the attachment (it's an ordinary E2E blob) straight to bytes — NOT
   // via an object URL; the page CSP's connect-src 'self' blocks fetch(blob:) —
@@ -6340,6 +6319,7 @@ setSetupBridge({
   // key exists yet — the join/welcome cards). Same downscale as the admin
   // console. `alt` accompanies the upload so a photo change never silently
   // wipes the stored alt text (the server resets it on every upload).
+  // Null when nothing was chosen, false when it couldn't be saved.
   pickServerPhoto: (alt) =>
     new Promise((resolve) => {
       const input = document.createElement("input");
@@ -6347,7 +6327,7 @@ setSetupBridge({
       input.accept = "image/*";
       input.onchange = async () => {
         const f = input.files[0];
-        if (!f) return resolve(false);
+        if (!f) return resolve(null);
         try {
           const { bytes } = await processImage(f, 400);
           // Sealed: the plaintext endpoint 409s — the photo rides a re-seal instead.
@@ -6362,7 +6342,7 @@ setSetupBridge({
           resolve(false);
         }
       };
-      input.oncancel = () => resolve(false);
+      input.oncancel = () => resolve(null);
       input.click();
     }),
   setUserInvites: async (on) => {
@@ -6476,81 +6456,6 @@ setSetupBridge({
       return Array.isArray(j.entries) ? j.entries : [];
     } catch {
       return [];
-    }
-  },
-  groupInfo: async () => {
-    try {
-      const [g, s] = await Promise.all([
-        fetch(`/api/group?token=${encodeURIComponent(session.token)}`).then((r) => r.json()),
-        fetch("/api/admin/settings", { headers: adminAuth() }).then((r) => r.json()),
-      ]);
-      // Sealed: the readable set lives in the decrypted blob, not on the wire.
-      if (g.sealed && sealedBranding) {
-        g.name = sealedBranding.name || "";
-        g.name_set = true;
-        g.admin_email = sealedBranding.admin_email || "";
-        g.description = sealedBranding.description || "";
-        g.avatar_alt = sealedBranding.avatar_alt || "";
-      }
-      return {
-        name: g.name || "",
-        nameSet: !!g.name_set,
-        email: g.admin_email || "",
-        description: g.description || "",
-        avatar: !!g.avatar,
-        avatarAlt: g.avatar_alt || "",
-        userInvites: !!s.user_invites,
-        // Feature gates (default on — a missing field is an older server).
-        aiEnabled: s.ai_enabled !== false,
-        botsEnabled: s.bots_enabled !== false,
-        appsEnabled: s.apps_enabled !== false,
-        memberAppsEnabled: s.member_apps_enabled !== false,
-        // Space-install policy (default off — everyone may add space-wide).
-        spaceInstallsAdmins: s.space_installs_admins === true,
-        updateAuto: !!s.update_auto,
-        updateDownload: !!s.update_download,
-        updateChannel: s.update_channel || "edge",
-        updatePin: s.update_pin || "",
-        updateMajor: s.update_major || "",
-        update: s.update || {},
-      };
-    } catch {
-      return null;
-    }
-  },
-  // Feature gates — a partial update; pass only the flipped flag
-  // (ai_enabled / bots_enabled / apps_enabled). Same settings path as
-  // setUserInvites; the picker/palette gates read it on the next page load.
-  setFeatures: async (patch) => {
-    try {
-      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify(patch) })).ok;
-    } catch {
-      return false;
-    }
-  },
-  // Auto-update prefs — a partial update; pass only the changed field
-  // (update_auto / update_download / update_channel / update_pin /
-  // update_major).
-  setUpdatePrefs: async (patch) => {
-    try {
-      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify(patch) })).ok;
-    } catch {
-      return false;
-    }
-  },
-  // Edit the photo's alt text without re-uploading the image.
-  setAvatarAlt: async (alt) => {
-    try {
-      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ avatar_alt: alt }) })).ok;
-    } catch {
-      return false;
-    }
-  },
-  removeServerPhoto: async () => {
-    try {
-      return (await fetch("/api/admin/server-avatar", { method: "DELETE", headers: adminAuth() })).ok;
-    } catch {
-      return false;
     }
   },
   // ---- Access levels (tiers) — the Admin app's management surface ---------

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -167,5 +168,14 @@ func TestUpdateCheckerSurfacesAvailableVersion(t *testing.T) {
 	wrapper[len(wrapper)-10]++
 	if err := srv.checkForUpdate(); err == nil {
 		t.Fatal("tampered manifest accepted")
+	}
+}
+
+// 🤖 The admin page keeps a space on its big version, so it's told which that is.
+func TestUpdateInfoSaysTheVersion(t *testing.T) {
+	_, s := newTestServer(t)
+	got, _ := s.updateInfo()["semver"].(string)
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(got) {
+		t.Fatalf("semver = %q", got)
 	}
 }

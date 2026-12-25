@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"lchat/internal/httpjson"
 )
@@ -134,7 +135,7 @@ func (s *Server) unsealBranding(w http.ResponseWriter, r *http.Request) {
 		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if body.Name == "" || len(body.Name) > 60 {
+	if body.Name == "" || utf8.RuneCountInString(body.Name) > 60 {
 		httpjson.Error(w, http.StatusBadRequest, "name must be 1–60 characters")
 		return
 	}

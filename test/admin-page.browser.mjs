@@ -38,12 +38,13 @@ async function tap({ ctx }, data, shut) {
 }
 
 // what's in a panel: its headings, and how many things there are to use. Not
-// its reports or invites: the page has its own (admin-reports.browser.mjs,
-// admin-invites.browser.mjs).
-const inside = (page, root) => page.evaluate((root) => {
-  const its = (what) => [...document.querySelector(root).querySelectorAll(what)].filter((x) => !x.closest('[data-topic="reports"], [data-topic="invites"]'));
+// what the page has pages of its own for (admin-reports, admin-invites and
+// admin-settings.browser.mjs).
+const OWN = ["reports", "invites", "profile", "server"].map((t) => `[data-topic="${t}"]`).join();
+const inside = (page, root) => page.evaluate(([root, own]) => {
+  const its = (what) => [...document.querySelector(root).querySelectorAll(what)].filter((x) => !x.closest(own));
   return { heads: its("h2").map((x) => x.textContent), uses: its("input, select, textarea, button").length };
-}, root);
+}, [root, OWN]);
 
 const openPanel = (page) => page.evaluate(async () => { const { verbs } = await import("/static/shellverbs.js"); await verbs.openThread(await verbs.resolveAppThread("admin")); });
 
@@ -92,7 +93,6 @@ const cases = {
       await link(page, t.title).click();
       await at(page, t.title);
       seen.push(...await page.evaluate(() => [...document.querySelectorAll(".adminpage .admin-group")].filter((g) => g.offsetParent).map((g) => g.querySelector("h2").textContent)));
-      assert.equal(await page.locator(".adminpage .admin-preview").isVisible(), t.id === "profile");
     }
     assert.deepEqual([...seen].sort(), [...panel.heads].sort(), "each section once");
   },

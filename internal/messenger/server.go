@@ -4205,14 +4205,14 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 	name := strings.TrimSpace(body.Name)
-	if name == "" || len(name) > 60 {
+	if name == "" || utf8.RuneCountInString(name) > 60 {
 		httpjson.Error(w, http.StatusBadRequest, "name must be 1–60 characters")
 		return
 	}
 	// The administrator name + contact email are optional (empty clears them).
 	adminName := strings.TrimSpace(body.AdminName)
 	adminEmail := strings.TrimSpace(body.AdminEmail)
-	if len(adminName) > 60 {
+	if utf8.RuneCountInString(adminName) > 60 {
 		httpjson.Error(w, http.StatusBadRequest, "administrator name must be at most 60 characters")
 		return
 	}

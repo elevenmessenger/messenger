@@ -5,13 +5,16 @@
 // Overview, People, Invites and links, and Reports are pages of their own
 // (adminoverview.js, adminpeoplepage.js, adminlinkspage.js,
 // adminreportspage.js), drawn from one reading of who's here and what's waiting.
-// The settings themselves are adminpanel.js, the same ones Admin's chat still
-// shows. They're drawn once and the page shows one topic's sections at a time,
-// so half-written text is still there after a look at another topic.
+// So are Name and photo and Server (adminprofilepage.js, adminserverpage.js),
+// drawn from the space's settings. The other settings are adminpanel.js, the
+// same ones Admin's chat still shows. Each is made once and shown when it's
+// asked for, so half-written text is still there after a look at another topic.
 import { styles as panelStyles, render } from "/static/adminpanel.js";
 import { needs, paintOverview } from "/static/adminoverview.js";
 import { peopleList, personPage, styles as peopleStyles } from "/static/adminpeoplepage.js";
 import { ASKING, NEW, askingPage, invitesPage, linkPage, linkStore, newLinkPage, styles as linkStyles } from "/static/adminlinkspage.js";
+import { FORM, profilePage, spaceStore, styles as profileStyles } from "/static/adminprofilepage.js";
+import { repairPage, serverPage } from "/static/adminserverpage.js";
 import { logPage, reportPage, reportsList, styles as reportStyles } from "/static/adminreportspage.js";
 import { chevron, repaint, styles as rowStyles } from "/static/adminrows.js";
 import { backToChats, openAdmin, topicRead } from "/static/adminway.js";
@@ -23,7 +26,7 @@ import { h } from "/static/dom.js";
 import { showNewChat } from "/static/lazysurfaces.js";
 import { qrCanvas } from "/static/qrcode.js";
 
-const OWN = ["", "people", "invites", "reports"]; // pages of their own, not the panel's
+const OWN = ["", "people", "invites", "reports", "profile", "server"]; // pages of their own, not the panel's
 const NARROW = "(max-width: 720px)"; // where the chats go to one column too
 
 const styles = `
@@ -82,7 +85,7 @@ const styles = `
 
 export function mount(page) {
   injectStyles("admin-ui", panelStyles);
-  injectStyles("adminpage", rowStyles + peopleStyles + reportStyles + linkStyles + styles);
+  injectStyles("adminpage", rowStyles + peopleStyles + reportStyles + linkStyles + profileStyles + styles);
   const bridge = setupBridge();
 
   // On a phone this is Admin's front page: what needs you, then the topics.
@@ -116,16 +119,21 @@ export function mount(page) {
   const joinLink = linkPage({ bridge, store, open: toLink });
   const newLink = newLinkPage({ bridge, store, open: toLink });
   const invite = h("button", { type: "button", class: "adminpage-act", onclick: () => showNewChat("invite") }, "Invite someone");
+  const save = h("button", { type: "submit", form: FORM, class: "adminpage-act" }, "Save");
+  const space = spaceStore({ bridge, changed: () => { if (page.isConnected) { paintSpace(); paint(); } } });
+  const profile = profilePage({ bridge, store: space });
+  const server = serverPage({ bridge, store: space });
+  const repair = repairPage({ bridge });
   // In place of a page of its own when it couldn't be read.
   const retry = h("button", { type: "button", onclick: async () => {
     retry.disabled = true;
-    await Promise.all([load(), place.topic === "invites" && store.read()]);
+    await Promise.all([load(), its(place.topic)?.read()]);
     retry.disabled = false;
     if (failed.hidden) title.focus({ preventScroll: true });
   } }, "Try again");
   const failed = h("div", { class: "adminpage-failed", hidden: true }, h("p", { role: "status" }, LOAD), retry);
   const main = h("main", { class: "adminpage-main" }, h("div", { class: "adminpage-in" },
-    up, h("div", { class: "adminpage-head" }, title, invite), failed, overview, everyone.box, someone.box, reports.box, report.box, log.box, invites.box, asking.box, joinLink.box, newLink.box, settings));
+    up, h("div", { class: "adminpage-head" }, title, invite, save), failed, overview, everyone.box, someone.box, reports.box, report.box, log.box, invites.box, asking.box, joinLink.box, newLink.box, profile.box, server.box, repair.box, settings));
   page.append(side, main);
 
   // No thread behind it, so no ctx.threadId: release notes are posted when
@@ -137,6 +145,8 @@ export function mount(page) {
   let data = null;
   let missed = false; // the last read failed
   let turn = 0;
+  // its: what a topic is drawn from, when that isn't data.
+  const its = (topic) => (topic === "invites" ? store : topic === "profile" || topic === "server" ? space : null);
 
   // load reads what Overview, People and the counts are made of. A refresh that
   // fails leaves what's there.
@@ -192,9 +202,13 @@ export function mount(page) {
     for (const p of [invites, asking, joinLink, newLink]) p.paint(data);
   };
 
+  const paintSpace = () => {
+    if (space.got) for (const p of [profile, server]) p.paint();
+  };
+
   // part is the page within a topic, if one's open. onScreen is what's been
   // looked at: one report or link isn't the list of what's waiting.
-  const parts = { people: () => someone, reports: (id) => (id === LOG ? log : report), invites: (id) => (id === ASKING ? asking : id === NEW ? newLink : joinLink) };
+  const parts = { people: () => someone, reports: (id) => (id === LOG ? log : report), invites: (id) => (id === ASKING ? asking : id === NEW ? newLink : joinLink), server: () => repair };
   const part = () => (place.id ? parts[place.topic](place.id) : null);
   const onScreen = () => (place && (!place.id || place.topic === "people" || place.id === ASKING) ? place.topic : "");
 
@@ -205,17 +219,19 @@ export function mount(page) {
     const at = TOPICS.find((t) => t.id === topic);
     const list = narrow.matches && !topic;
     const own = OWN.includes(topic);
-    const ready = !!data && (topic !== "invites" || !!store.got);
+    const from = its(topic); // the settings need nothing from data
+    const ready = one === repair || ((from === space || !!data) && (!from || !!from.got));
     page.dataset.topic = topic;
     title.textContent = (one && one.name()) || at.title;
     up.href = one ? "#admin/" + topic : "#admin";
     upTo.textContent = one ? at.title : "Admin";
     up.classList.toggle("always", !!one);
     invite.hidden = !(topic === "people" || topic === "invites") || !!one || !ready;
-    failed.hidden = !own || one === log || ready || !(missed || (topic === "invites" && store.failed));
+    save.hidden = topic !== "profile" || !ready;
+    failed.hidden = !own || one === log || ready || !((missed && from !== space) || (from && from.failed));
     overview.hidden = topic !== "" || !ready;
-    for (const [its, list] of [["people", everyone], ["reports", reports], ["invites", invites]]) list.box.hidden = topic !== its || !!one || !ready;
-    for (const p of [someone, report, asking, joinLink, newLink]) p.box.hidden = one !== p || !ready;
+    for (const [on, p] of [["people", everyone], ["reports", reports], ["invites", invites], ["profile", profile], ["server", server]]) p.box.hidden = topic !== on || !!one || !ready;
+    for (const p of [someone, report, asking, joinLink, newLink, repair]) p.box.hidden = one !== p || !ready;
     log.box.hidden = one !== log;
     settings.hidden = own;
     for (const a of links) {
@@ -224,8 +240,8 @@ export function mount(page) {
     }
     for (const part of settings.querySelectorAll(".admin-root > *")) {
       part.hidden = part.dataset.topic !== topic;
-      const its = part.querySelector(":scope > h2");
-      if (its) its.hidden = its.textContent === at.title; // the page has just said it
+      const head = part.querySelector(":scope > h2");
+      if (head) head.hidden = head.textContent === at.title; // the page has just said it
     }
     if (data) topicRead(onScreen());
   };
@@ -235,7 +251,8 @@ export function mount(page) {
   return {
     show: (to) => {
       if (place && to.topic === place.topic && to.id === place.id) return;
-      const into = to.topic === "invites" && (!place || place.topic !== "invites");
+      const from = its(to.topic);
+      const into = !!from && !(place && its(place.topic) === from);
       place = to;
       const one = part(); // nobody’s, and no report, on any other page
       someone.show(one === someone ? to.id : "");
@@ -244,13 +261,16 @@ export function mount(page) {
       joinLink.show(one === joinLink ? to.id : "");
       asking.show();
       newLink.show();
-      if (into) store.read();
+      profile.show();
+      server.show();
+      repair.show(to.topic === "server" ? to.id : "");
+      if (into) from.read();
       paint();
       main.scrollTop = 0;
       (narrow.matches && !to.topic ? listTitle : title).focus({ preventScroll: true });
     },
     topic: onScreen,
-    refresh: () => { load(); if (place && place.topic === "invites") store.read(); },
+    refresh: () => { load(); if (place) its(place.topic)?.read(); },
     people: load,
     seen: () => data && topicRead(onScreen()),
   };
