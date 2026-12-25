@@ -8,7 +8,7 @@ export function reportsSection({ bridge, section, statusLine, flash, fitHeight }
   // about whom (decrypted from the blob sealed to THIS admin) plus the
   // repeat signals; the actions are the ladder — dismiss, warn, remove from
   // the group, remove an access level, remove from the space.
-  const repSec = section("Reports");
+  const repSec = section("Reports", "reports");
   const repDesc = document.createElement("p");
   repDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
   repDesc.textContent =
@@ -218,8 +218,12 @@ export function reportsSection({ bridge, section, statusLine, flash, fitHeight }
     return box;
   };
 
-  const paintReports = async () => {
+  // 🤖 byItself: nobody here asked for it, a report has just come in. Not while
+  // someone is halfway through a warning (asked once the answer is here, as it
+  // may have been started meanwhile): sending it paints them all anyway.
+  const paintReports = async (byItself) => {
     const reports = await bridge.reports();
+    if (byItself && repList.querySelector(".admin-report-detail > *")) return;
     repList.textContent = "";
     if (reports === null) {
       flash(repStatus, "Couldn't load reports.");
@@ -245,7 +249,7 @@ export function reportsSection({ bridge, section, statusLine, flash, fitHeight }
   // ---- Audit log (issue #578) -------------------------------------------------
   // Every moderation action, append-only: who did what to whom, when, off
   // which report. Actions only — any quoted words stay sealed to admin keys.
-  const audSec = section("Audit log");
+  const audSec = section("Audit log", "reports");
   const audList = document.createElement("div");
   audSec.appendChild(audList);
   const audMoreRow = document.createElement("div");
@@ -266,6 +270,8 @@ export function reportsSection({ bridge, section, statusLine, flash, fitHeight }
     "joinlink.rotated": "gave a join link a new address",
     "join.approved": "let __S__ in from a join link",
     "join.declined": "declined a request to join",
+    "admin.added": "made __S__ an admin",
+    "admin.removed": "removed __S__ as an admin",
   };
   let audBefore = 0;
   const paintAudit = async (append) => {
@@ -283,7 +289,8 @@ export function reportsSection({ bridge, section, statusLine, flash, fitHeight }
     for (const en of entries) {
       const row = document.createElement("div");
       row.className = "admin-audit-row";
-      const what = (AUD_VERBS[en.action] || en.action).replace("__S__", en.subject_name || "a member");
+      const self = en.action === "admin.removed" && en.actor_id === en.subject_id;
+      const what = (self ? "stopped being an admin" : AUD_VERBS[en.action] || en.action).replace("__S__", en.subject_name || "a member");
       const line = document.createElement("span");
       line.textContent = `${en.actor_name} ${what}` + (en.detail && en.action === "report.resolved" ? ` (${en.detail})` : "");
       const when = document.createElement("span");
@@ -304,4 +311,9 @@ export function reportsSection({ bridge, section, statusLine, flash, fitHeight }
   };
   paintAudit(false);
   repaintAudit = () => paintAudit(false);
+
+  return () => {
+    paintReports(true);
+    repaintAudit();
+  };
 }

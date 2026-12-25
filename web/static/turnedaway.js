@@ -63,6 +63,7 @@ async function look(mine) {
   if (step === "say" && !away) {
     away = true;
     paintTurnedAway();
+    verbs.closeAdmin(); // the line is with the chats
     if (document.getElementById("app-pane")) verbs.renderActiveSurfaces(); // the open chat's composer makes way
     setInterval(() => { if (!document.hidden) checkAccess(mine); }, AGAIN_MS);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) checkAccess(mine); });

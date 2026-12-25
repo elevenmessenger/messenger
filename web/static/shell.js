@@ -163,7 +163,8 @@ import { loadTiers, applyTiers, setTierShown, subscribeToLevel, cancelLevelSub, 
 import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, maybeStartWelcome, openSetupQuickForm } from "/static/onboardingui.js";
 import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
-import { initialThreadId, openInitialMessageLink, openNotes, openInitialNotes, forgetTap } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
+import { initialThreadId, openInitialMessageLink, openInitialNotes, forgetTap, listenForTaps } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
+import { openAdmin, closeAdmin, startAdmin, adminFrame, adminRoleChecked } from "/static/adminway.js"; // Admin: the page, and the frames only admins get
 import { wireMediaView, openMediaView, closeMediaView, mediaInvalidate, mediaModerationChanged } from "/static/mediaview.js"; // Media/Links/Docs overlay
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
@@ -229,7 +230,7 @@ Object.assign(verbs, {
   decryptRosterLabels, openThreadById, seedAppState, welcomePending, isAdmin,
   removeFromSpace, banFromSpace,
   cacheTiersRaw, existingDM, createThread,
-  manageGroupApps, openSpaceApp, openInView,
+  manageGroupApps, openSpaceApp, openInView, openAdmin, closeAdmin,
 });
 
 onThemeApplied(pushTheme); // live-retint mounted sandbox frames on theme change
@@ -1391,14 +1392,7 @@ async function boot() {
     startHeartbeat();
     // The backup banner is initialised inside maybeStartSetup (below): while the
     // setup conversation runs, backup messaging is Eleven's — one voice.
-    // Tapping a notification while a tab is already open posts us the thread to
-    // open (the SW can't navigate a live SPA) — jump straight to it.
-    if (navigator.serviceWorker) {
-      navigator.serviceWorker.addEventListener("message", (e) => {
-        if (e.data && e.data.type === "open-thread" && e.data.thread) openThreadById(e.data.thread);
-        if (e.data && e.data.type === "open-notes") openNotes(e.data.note);
-      });
-    }
+    listenForTaps();
     // First-run: open the admin's setup conversation before the reveal, so the
     // first thing an admin ever sees IS the chat with Eleven (no-op otherwise).
     await maybeStartSetup(mePromise);
@@ -1409,6 +1403,7 @@ async function boot() {
     // it always wins over whatever thread the normal boot flow landed in.
     await openInitialMessageLink();
     await openInitialNotes();
+    await startAdmin();
   } catch (e) {
     console.error(e);
     // A failed network boot over a successful cached paint is the OFFLINE case
@@ -1884,6 +1879,7 @@ async function loadRoster() {
   // names onto these entries, and plaintext must never reach the store.
   if (Array.isArray(r.roster)) bootRaw.roster = structuredClone(r);
   await applyRoster(r);
+  adminRoleChecked();
   scheduleStoreSnapshot();
 }
 
@@ -2714,10 +2710,7 @@ window.lchatPaletteRun = (kind, id) => {
     membership: showMembership,
     invite: () => showNewChat("invite"),
     apps: showApps,
-    admin: async () => {
-      const id = await resolveAppThread("admin");
-      if (id) openThread(id);
-    },
+    admin: () => openAdmin(),
     "add-device": addDevice,
     theme: showThemePicker,
     "edit-profile": editProfile,
@@ -4098,6 +4091,7 @@ function refreshGroupAppsUI(id) {
 
 async function openThread(id) {
   forgetTap(id);
+  closeAdmin(); // going to a chat leaves Admin, if it's open
   closeMediaView(); // navigating threads dismisses any open Media/Links/Docs overlay (no-op if none is open)
   // The space thread has no chat surface — a stray navigation to it (an old
   // deep link, a stale saved id) opens its home instead of a ghost chat.
@@ -6531,6 +6525,9 @@ setSetupBridge({
   // ciphertext — a broken <img>). Null when sealed with no openable photo.
   serverAvatarURL: async () =>
     serverBrandingSealed ? sealedServerAvatarURL() : "/api/server-avatar?t=" + Date.now(),
+  openAdmin,
+  // What the roster in hand says, once it's been read; isAdmin asks the server.
+  notAdmin: () => roster.some((e) => e.user_id === myUserId) && !isAdmin(),
   isAdmin: async () => {
     try {
       const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
@@ -7851,64 +7848,7 @@ function connectWS() {
       refreshAvatars();
       return;
     }
-    if (msg.type === "join_requested" || msg.type === "join_request_decided") {
-      // Admins' connections only. A new request lights the Admin thread's dot
-      // (and a hidden tab's banner); either frame repaints an open queue.
-      if (!isAdmin()) return;
-      if (msg.type === "join_requested") {
-        const adminTid = Object.keys(threadApp).find((id) => threadApp[id] === "admin");
-        if (adminTid && adminTid !== activeId) {
-          unread[adminTid] = true;
-          renderThreadList();
-        }
-        if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.visibilityState !== "visible") {
-          try {
-            new Notification("Someone asked to join", { body: "Their request is waiting in the Admin app.", tag: "lchat-app-admin" });
-          } catch {}
-        }
-      }
-      renderActiveSurfaces();
-      return;
-    }
-    if (msg.type === "report_filed") {
-      // A report just landed (admins' connections only get this frame). If
-      // the Admin app is on screen its queue repaints; push covers the rest.
-      if (isAdmin()) renderActiveSurfaces();
-      return;
-    }
-    if (msg.type === "report_notice") {
-      // The server's once-per-burst report signal (admins only, throttled
-      // server-side). The FRAME drives the dot and the hidden-tab banner —
-      // a self-posted bubble can't light your own dot — and one visible
-      // session writes the durable line into the Admin stream. Fully closed
-      // apps are covered by the plaintext push instead.
-      const adminTid = Object.keys(threadApp).find((id) => threadApp[id] === "admin");
-      if (adminTid) {
-        unread[adminTid] = true;
-        renderThreadList();
-      }
-      const n = Number(msg.n) || 1;
-      const body = n > 1 ? `${n} reports are waiting for review.` : "A report is waiting for review.";
-      if (
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted" &&
-        document.visibilityState !== "visible"
-      ) {
-        try {
-          new Notification("New report", { body, tag: "lchat-app-admin" });
-        } catch {}
-      }
-      // Two visible devices of the same admin could both write the line — a
-      // rare, benign duplicate in a personal stream; the dot logic above is
-      // per-device and immune.
-      if (adminTid && document.visibilityState === "visible" && threadKeys[adminTid] && ws && ws.readyState === WebSocket.OPEN) {
-        const payload = { type: "admin.report", n, name: session.name || "", uid: myUserId, ts: Date.now() };
-        encrypt(threadKeys[adminTid], payload)
-          .then((blob) => ws.send(JSON.stringify({ type: "msg", thread_id: adminTid, blob })))
-          .catch(() => {});
-      }
-      return;
-    }
+    if (adminFrame(msg)) return;
     if (msg.type === "user_invites_changed") {
       // The admin flipped "users can invite people" (issue #346). USER_INVITES
       // was only ever set once, from the page's initial load — every place that
