@@ -57,7 +57,7 @@ export function profilePage({ bridge, store }) {
   const alt = h("input", { type: "text", id: "adminphoto-alt", maxlength: "300", autocomplete: "off" });
   const describing = h("form", { class: "admindescribe", hidden: true }, h("label", { for: "adminphoto-alt" }, S.DESCRIBE_BOX), alt,
     h("div", null, h("button", { type: "submit" }, "Save"), h("button", { type: "button", class: "secondary", onclick: () => open(false) }, "Cancel")));
-  let shown = null; // the photo that's on screen: whether there is one, and of which kind
+  let shown = null; // the photo that's on screen: whether there is one, which, and whether it's sealed
   let turn = 0;
 
   const open = (yes) => {
@@ -106,8 +106,8 @@ export function profilePage({ bridge, store }) {
     say("Photo removed.");
   });
 
-  const paintPhoto = async ({ avatar, sealed }) => {
-    const now = `${avatar} ${sealed}`;
+  const paintPhoto = async ({ avatar, avatarAt, sealed }) => {
+    const now = `${avatar} ${avatarAt} ${sealed}`;
     if (now === shown) return;
     shown = now;
     const mine = ++turn;

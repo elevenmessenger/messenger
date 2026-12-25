@@ -405,6 +405,11 @@ Frontend module layout:
   open). Words and rules in `adminspacewords.js` (pure, tested); what they read and
   save is in `settingsbridge.js`, split out of `shell.js` and used by the old panel
   and the setup conversation too. Browser suite: `test/admin-settings.browser.mjs`.
+- 🤖 `sealedbranding.js` — the space's name, description, photo and contact, sealed
+  or not (`docs/no-plaintext.md`), for everything that reads or changes them. Any
+  admin can seal, unseal or change them, so each change starts from a fresh read
+  and says which blob it was made from (`brandingMoved` in
+  `internal/messenger/branding.go`). Two-browser suite: `test/admin-sealing.browser.mjs`.
 - 🤖 `signout.js` — what someone is asked before signing out of a space: saved,
   the only device, or neither (rules pure, tested).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier

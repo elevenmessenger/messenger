@@ -14,7 +14,7 @@
 // page instead of running the cases.
 import assert from "node:assert/strict";
 import { TOPICS, GONE } from "../web/static/admintopics.js";
-import { ADMIN, ENGINE, SPACE, ask, at, browse, closed, focused, hash, link, member, name, palette, person, post, report, run, sleep, sql, until } from "./adminbrowser.mjs";
+import { ADMIN, ENGINE, SPACE, ask, at, browse, closed, embedded, focused, hash, link, member, name, palette, person, post, report, run, sleep, sql, until } from "./adminbrowser.mjs";
 
 // tap: what the service worker does with a push, then with a tap on it. A
 // browser only lets a worker bring a page forward for a real tap, so that one
@@ -294,19 +294,8 @@ const cases = {
     }
   },
   "inside the iPhone and Mac apps, it's still the panel": async () => {
-    const who = await person(), { page } = who;
-    const embed = await page.evaluate(async () => {
-      const { verbs } = await import("/static/shellverbs.js"), s = await import("/static/shellstate.js");
-      const threadId = await verbs.resolveAppThread("admin");
-      return { token: s.session.token, name: "Sam", threadId, threadKey: s.threadKeyB64[threadId], myUserId: s.myUserId, instanceKey: s.instanceKeyB64, view: "interface" };
-    });
-    const inApp = await who.ctx.newPage(), said = [];
-    await inApp.exposeFunction("__said", (m) => said.push(m));
-    await inApp.addInitScript((e) => {
-      window.__lchatEmbed = e;
-      window.webkit = { messageHandlers: new Proxy({}, { get: () => ({ postMessage: (m) => window.__said(JSON.stringify(m)) }) }) };
-    }, embed);
-    await inApp.goto(SPACE + "/#admin/reports");
+    const who = await person();
+    const inApp = await embedded(who, "#admin/reports");
     await until("the panel", () => inApp.locator(".admin-group:visible").count(), (n) => n === 11);
     await sleep(800);
     const already = await inApp.locator(".admin-report:visible").count(); // the other cases'

@@ -101,6 +101,23 @@ export async function name(who, called) {
   return Object.assign(who, { name: called });
 }
 
+// embedded: Admin as today's iPhone and Mac apps show it, the old panel in a
+// page of theirs.
+export async function embedded(who, at) {
+  const embed = await who.page.evaluate(async () => {
+    const { verbs } = await import("/static/shellverbs.js"), s = await import("/static/shellstate.js");
+    const threadId = await verbs.resolveAppThread("admin");
+    return { token: s.session.token, name: "Sam", threadId, threadKey: s.threadKeyB64[threadId], myUserId: s.myUserId, instanceKey: s.instanceKeyB64, view: "interface" };
+  });
+  const page = await who.ctx.newPage();
+  await page.addInitScript((e) => {
+    window.__lchatEmbed = e;
+    window.webkit = { messageHandlers: new Proxy({}, { get: () => ({ postMessage: () => {} }) }) };
+  }, embed);
+  await page.goto(SPACE + "/" + at);
+  return page;
+}
+
 const browser = await engine.launch({ executablePath: (ENGINE === "chromium" && process.env.LCHAT_CHROMIUM) || undefined });
 
 // run the cases, three at a time, or take the pictures instead.

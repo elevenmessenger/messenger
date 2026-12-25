@@ -154,6 +154,7 @@ type Server struct {
 	ckptMu      sync.Mutex
 	ckptKey     ed25519.PrivateKey
 	ckptSweepMu sync.Mutex
+	brandingMu  sync.Mutex // one seal or unseal at a time (branding.go)
 }
 
 // runInstance is the single-instance form: bare `lchat` plus flags runs one
@@ -4038,7 +4039,7 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	// `avatar` lets clients decide whether to render /api/server-avatar without a
 	// speculative image fetch (used by the join cards, home Save-passkey card, and
 	// the native add-chat screens).
-	_, _, _, hasAvatar := s.db.getInstanceAvatar()
+	_, _, avatarAt, hasAvatar := s.db.getInstanceAvatar()
 	// name_set distinguishes an admin-chosen name from the compiled-in default,
 	// so first-run setup asks for a name instead of offering "keep the default".
 	out := map[string]any{"name": s.db.getGroupName(), "name_set": s.db.groupNameSet(), "avatar": hasAvatar}
@@ -4047,6 +4048,7 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		// on every rendering of /api/server-avatar, join cards included.
 		alt, _, _ := s.db.getConfig("server_avatar_alt")
 		out["avatar_alt"] = alt
+		out["avatar_at"] = avatarAt // so an open page sees that it was replaced
 	}
 	// Sealed branding (docs/no-plaintext.md): the flag is public (join cards
 	// need it to skip rendering ciphertext), but the blob + salt are NOT —

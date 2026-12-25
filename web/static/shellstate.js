@@ -46,7 +46,6 @@ export let hidden = {}; // thread id -> bool: closed (hidden from the list), syn
 export let dmClosed = {}; // thread id -> bool: DM ended by either party (server-enforced)
 export let pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
 export let muted = {}; // thread id -> bool: muted (no notifications), synced from the server
-export let sealedBranding = null; // decrypted {name, description, admin_name, admin_email, avatar_alt, avatar_mime}
 export let brandingB = null; // the short branding key (lowercase base32)
 export let threadApp = {}; // thread id -> mini-app name, for a kind=="self" app-thread
 export let tiers = []; // /api/tiers rows, personalised to this user
@@ -65,7 +64,6 @@ export function setActiveId(v) { activeId = v; }
 export function setWs(v) { ws = v; }
 export function setTiers(v) { tiers = v; }
 export function setPendingJoinThread(v) { pendingJoinThread = v; }
-export function setSealedBranding(v) { sealedBranding = v; }
 export function setBrandingB(v) { brandingB = v; }
 export function setNicknames(v) { nicknames = v; }
 export function setThreadName(v) { threadName = v; }

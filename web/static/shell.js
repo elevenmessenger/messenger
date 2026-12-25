@@ -25,8 +25,6 @@ import {
   deriveInvite,
   bindMac,
   verifyBindMac,
-  mintBrandingKey,
-  deriveBrandingKey,
 } from "/static/crypto.js";
 import {
   shouldSend,
@@ -168,7 +166,7 @@ import { openAdmin, closeAdmin, startAdmin, adminFrame, adminRoleChecked, readin
 import { wireMediaView, openMediaView, closeMediaView, mediaInvalidate, mediaModerationChanged } from "/static/mediaview.js"; // Media/Links/Docs overlay
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
-import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS, PLACES_UI, threadApp, tiers, setTiers, tierKeys, tierKeyB64, pendingJoinThread, setPendingJoinThread, ACTIVE_KEY, MAX_UPLOAD, pinned, muted, appThreadView, sealedBranding, setSealedBranding, brandingB, setBrandingB } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
+import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS, PLACES_UI, threadApp, tiers, setTiers, tierKeys, tierKeyB64, pendingJoinThread, setPendingJoinThread, ACTIVE_KEY, MAX_UPLOAD, pinned, muted, appThreadView, brandingB } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
 
 import { openLightbox } from "/static/lightbox.js";
 import { begin as perfBegin, afterPaint, sinceLoad } from "/static/perf.js"; // always-on spans + long-frame watcher (docs/performance.md)
@@ -176,6 +174,7 @@ import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportShe
 import { parseInviteFragment, buildInviteLink, parseInviteLink } from "/static/invite.js";
 import { joinLinksBridge } from "/static/joinlinksbridge.js";
 import { settingsBridge } from "/static/settingsbridge.js";
+import { brandingPhotoURL, brandingSealed, onBrandingName, readBranding, saveBranding, saveBrandingPhoto, sealBranding, unsealBranding } from "/static/sealedbranding.js"; // the space's name and photo, sealed or not
 import { adminAuth, peopleBridge, people, meet, removeFromSpace, banFromSpace } from "/static/peoplebridge.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
@@ -603,93 +602,37 @@ function showThemePicker() {
 const preMountStaged = []; // native-staged files awaiting the chat app's composer (flushed by registerNative)
 const blobURLs = {}; // blob id -> decrypted object URL (cache)
 
-// ---- sealed branding (docs/no-plaintext.md) -------------------------------
-// On a sealed instance the space's name/description/photo/admin identity live
-// in one server-held ciphertext blob, opened with the link-carried branding
-// key B. Members hold B here (localStorage after a link or an instance-key
-// unwrap); every minted invite link carries it in the #fragment.
-let brandingSalt = ""; // PBKDF2 salt for deriving from B (not secret)
-let serverBrandingSealed = false;
 // 🤖 Whether this space's links apex serves short invite links
 // (docs/short-links.md) — /api/group's short_links, read at boot. Only a
 // yes/no: the short form itself comes from location.origin + invite.js's
 // compiled apex list. False until known, which just means a long link.
 let shortLinks = false;
 
-// bootstrapBranding: after keys are up, learn whether this instance is sealed
-// and open the blob. B comes from localStorage (a link stashed it), else from
-// the copy sealed under the instance key — so members never re-visit a link.
+// bootstrapBranding: after keys are up, read the space's name and photo
+// (sealedbranding.js opens them if they're sealed).
 async function bootstrapBranding() {
-  let g;
+  let s;
   try {
-    g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
+    s = await readBranding();
   } catch {
     return;
   }
-  if (!g) return;
+  const { g, branding } = s;
   shortLinks = g.short_links === true;
   // The space's chosen name + photo also brand the sidebar's space rows (the
   // space band names each copy after the space — spaceRowTitle — and its tile
-  // wears the space photo). Stash them here in the unsealed case; the sealed
-  // path below stashes from the opened blob instead. name_set separates a
-  // chosen name from the compiled-in default: a default never brands a row.
-  if (!g.sealed) {
+  // wears the space photo). name_set separates a chosen name from the
+  // compiled-in default: a default never brands a row. A sealed name was
+  // whatever the space had, chosen or not, so there's no such gate for it.
+  if (!s.sealed) {
     if (g.name_set && g.name) { spaceBrandName = g.name; setSpaceName(g.name); }
     if (g.avatar) spaceAvatarSrc = "/api/server-avatar";
     return;
   }
-  if (!g.branding_blob) return;
-  serverBrandingSealed = true;
-  brandingSalt = g.branding_salt || "";
-  try {
-    setBrandingB(localStorage.getItem("lchat_branding_b") || null);
-  } catch {}
-  if (!brandingB && g.branding_key_sealed && instanceKey) {
-    try {
-      const opened = await decrypt(instanceKey, g.branding_key_sealed);
-      if (opened && opened.b) {
-        setBrandingB(opened.b);
-        try {
-          localStorage.setItem("lchat_branding_b", brandingB);
-        } catch {}
-      }
-    } catch {}
-  }
-  if (!brandingB) return;
-  try {
-    const bKey = await deriveBrandingKey(brandingB, brandingSalt);
-    setSealedBranding(await decrypt(bKey, g.branding_blob));
-  } catch {
-    // Stale cached B — an unseal→re-seal mints a fresh key, and a device
-    // still holding the old one would otherwise render generic forever (and
-    // an admin device couldn't edit or unseal). The instance-key copy always
-    // holds the CURRENT B: fall back to it and repair the cache.
-    setSealedBranding(null);
-    if (g.branding_key_sealed && instanceKey) {
-      try {
-        const opened = await decrypt(instanceKey, g.branding_key_sealed);
-        if (opened && opened.b && opened.b !== brandingB) {
-          setBrandingB(opened.b);
-          try {
-            localStorage.setItem("lchat_branding_b", brandingB);
-          } catch {}
-          const bKey = await deriveBrandingKey(brandingB, brandingSalt);
-          setSealedBranding(await decrypt(bKey, g.branding_blob));
-        }
-      } catch {
-        setSealedBranding(null); // still undecryptable — surfaces stay generic
-      }
-    }
-  }
-  if (sealedBranding && sealedBranding.name) document.title = sealedBranding.name;
+  if (branding && branding.name) document.title = spaceBrandName = branding.name;
+  if (spaceBrandName) setSpaceName(spaceBrandName);
   paintSpaceName();
-  // The sealed counterparts of the plaintext stash above (the space band's
-  // name + photo). The seal captured whatever name the space had, chosen or
-  // not, so there's no name_set gate to apply here.
-  if (sealedBranding) {
-    if (sealedBranding.name) { spaceBrandName = sealedBranding.name; setSpaceName(sealedBranding.name); }
-    spaceAvatarSrc = (await sealedServerAvatarURL()) || "";
-  }
+  if (branding && g.avatar) spaceAvatarSrc = (await brandingPhotoURL(s)) || "";
 }
 
 // paintSpaceName: the sidebar heading IS the space's name (it ellipsizes, so
@@ -709,171 +652,11 @@ function paintSpaceName() {
 let spaceBrandName = "";
 let spaceAvatarSrc = "";
 
-// resealBranding: the sealed counterpart of saveGroupSettings — merge the
-// patch into the decrypted set, re-encrypt, and store. The plaintext setters
-// 409 while sealed, so every edit routes through here.
-async function resealBranding(patch) {
-  if (!serverBrandingSealed || !sealedBranding || !brandingB || !instanceKey) return "error";
-  // Mirror the plaintext setter's 1–60 rule — the server can't see inside the
-  // blob to enforce it, so the sealed path validates here.
-  if (patch.name !== undefined && (!patch.name.trim() || [...patch.name].length > 60)) return "invalid";
-  const next = { ...sealedBranding, ...patch };
-  try {
-    const bKey = await deriveBrandingKey(brandingB, brandingSalt);
-    const body = {
-      branding_blob: await encrypt(bKey, next),
-      branding_salt: brandingSalt,
-      branding_key_sealed: await encrypt(instanceKey, { b: brandingB }),
-    };
-    const r = await fetch("/api/admin/branding/seal", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (r.ok) {
-      setSealedBranding(next);
-      if (next.name) {
-        document.title = next.name;
-        spaceBrandName = next.name;
-        setSpaceName(next.name);
-        paintSpaceName();
-      }
-    }
-    return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
-  } catch {
-    return "error";
-  }
-}
-
-// sealServerPhoto: change the space photo while sealed — the plaintext upload
-// endpoint 409s (deliberately), so the new bytes are encrypted under the
-// branding key and ride a re-seal (which also carries the new mime + alt
-// inside the blob). The sealed counterpart of pickServerPhoto's POST.
-async function sealServerPhoto(bytes, mime, alt) {
-  if (!serverBrandingSealed || !sealedBranding || !brandingB || !instanceKey) return false;
-  try {
-    const bKey = await deriveBrandingKey(brandingB, brandingSalt);
-    const next = { ...sealedBranding, avatar_mime: mime || "image/jpeg" };
-    if (alt !== undefined) next.avatar_alt = alt || "";
-    const r = await fetch("/api/admin/branding/seal", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        branding_blob: await encrypt(bKey, next),
-        branding_salt: brandingSalt,
-        branding_key_sealed: await encrypt(instanceKey, { b: brandingB }),
-        avatar_sealed: bytesToB64url(await encryptBytes(bKey, bytes)),
-      }),
-    });
-    if (r.ok) setSealedBranding(next);
-    return r.ok;
-  } catch {
-    return false;
-  }
-}
-
-// sealedServerAvatarURL: a displayable URL for the space photo when sealed —
-// /api/server-avatar serves ciphertext, so fetch + decrypt to an object URL.
-// Returns null when there's no photo or no key to open it.
-async function sealedServerAvatarURL() {
-  if (!serverBrandingSealed || !sealedBranding || !brandingB) return null;
-  try {
-    // Not the browser's copy, which is kept a minute and may be from before
-    // the photo was sealed or changed.
-    const resp = await fetch("/api/server-avatar", { cache: "no-store" });
-    if (!resp.ok) return null;
-    const bKey = await deriveBrandingKey(brandingB, brandingSalt);
-    const photo = await decryptBytes(bKey, b64urlToBytes(await resp.text()));
-    return URL.createObjectURL(new Blob([photo], { type: sealedBranding.avatar_mime || "image/jpeg" }));
-  } catch {
-    return null;
-  }
-}
-
-// sealBrandingNow: flip this instance to sealed branding. Mints B, gathers the
-// current plaintext set (including the photo bytes, re-encrypted under B),
-// stores the blob + the instance-key-sealed copy of B, and the server clears
-// every plaintext counterpart in the same request. Admin-gated server-side.
-async function sealBrandingNow() {
-  if (!instanceKey) return "error";
-  try {
-    const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
-    if (g.sealed) return "ok";
-    const b = mintBrandingKey();
-    const salt = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
-    const bKey = await deriveBrandingKey(b, salt);
-    const branding = {
-      name: g.name || "",
-      description: g.description || "",
-      admin_name: g.admin_name || "",
-      admin_email: g.admin_email || "",
-      avatar_alt: g.avatar_alt || "",
-      avatar_mime: "",
-    };
-    const body = {
-      branding_salt: salt,
-      branding_key_sealed: await encrypt(instanceKey, { b }),
-    };
-    if (g.avatar) {
-      // The photo must ride the seal: the server clears a plaintext photo it
-      // gets no sealed replacement for (it must never serve readable bytes
-      // behind the sealed flag). So a failed fetch aborts — nothing has been
-      // written yet, and the admin just retries.
-      const resp = await fetch("/api/server-avatar", { cache: "no-store" });
-      if (!resp.ok) return "error";
-      branding.avatar_mime = resp.headers.get("Content-Type") || "image/jpeg";
-      const bytes = new Uint8Array(await resp.arrayBuffer());
-      body.avatar_sealed = bytesToB64url(await encryptBytes(bKey, bytes));
-    }
-    body.branding_blob = await encrypt(bKey, branding);
-    const r = await fetch("/api/admin/branding/seal", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!r.ok) return r.status === 409 ? "ok" : "error";
-    setBrandingB(b);
-    brandingSalt = salt;
-    setSealedBranding(branding);
-    serverBrandingSealed = true;
-    try {
-      localStorage.setItem("lchat_branding_b", b);
-    } catch {}
-    return "ok";
-  } catch {
-    return "error";
-  }
-}
-
-// unsealBrandingNow: back to plaintext branding — the server can't decrypt, so
-// we hand it the values we just decrypted. The sealed photo is cleared
-// server-side (its bytes are useless in plaintext mode); the admin re-uploads.
-async function unsealBrandingNow() {
-  if (!serverBrandingSealed || !sealedBranding) return "error";
-  try {
-    const r = await fetch("/api/admin/branding/unseal", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: sealedBranding.name || "",
-        description: sealedBranding.description || "",
-        admin_name: sealedBranding.admin_name || "",
-        admin_email: sealedBranding.admin_email || "",
-        avatar_alt: sealedBranding.avatar_alt || "",
-      }),
-    });
-    if (!r.ok) return "error";
-    serverBrandingSealed = false;
-    setSealedBranding(null);
-    setBrandingB(null);
-    try {
-      localStorage.removeItem("lchat_branding_b");
-    } catch {}
-    return "ok";
-  } catch {
-    return "error";
-  }
-}
+onBrandingName((name) => {
+  document.title = spaceBrandName = name;
+  setSpaceName(name);
+  paintSpaceName();
+});
 // Tiers — "access levels" in every UI surface: admin-curated member sets,
 // each with its own key on the instance-key pattern (docs/community-and-tiers.md).
 
@@ -5933,15 +5716,8 @@ setThreadIsGroup((id) => {
 // with our token; the tour degrades to just the name if it's unset or fails.
 setSpaceInfo(async () => {
   try {
-    const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
-    if (g.sealed && sealedBranding) {
-      return {
-        name: sealedBranding.name || "",
-        nameSet: true,
-        adminName: sealedBranding.admin_name || "",
-        adminEmail: sealedBranding.admin_email || "",
-      };
-    }
+    const { g, branding: b } = await readBranding();
+    if (b) return { name: b.name || "", nameSet: true, adminName: b.admin_name || "", adminEmail: b.admin_email || "" };
     return { name: g.name || "", nameSet: !!g.name_set, adminName: g.admin_name || "", adminEmail: g.admin_email || "" };
   } catch {
     return {};
@@ -5993,34 +5769,6 @@ async function fetchHooksService() {
     return svc;
   } catch {
     return null;
-  }
-}
-// setGroup clears any field it isn't sent, so writes always carry the full
-// current trio (name + admin name + contact email) with one field changed.
-// Returns "ok" | "invalid" (the server rejected the value) | "error" (auth /
-// network / anything else) — so the conversation can be honest about which.
-async function saveGroupSettings(patch) {
-  // Sealed instances never write plaintext branding (the endpoint 409s) —
-  // the same edit re-seals the blob instead.
-  if (serverBrandingSealed) return resealBranding(patch);
-  try {
-    const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
-    const body = {
-      name: g.name || "",
-      admin_name: g.admin_name || "",
-      admin_email: g.admin_email || "",
-      ...patch,
-    };
-    const r = await fetch("/api/admin/group", { method: "POST", headers: adminAuth(), body: JSON.stringify(body) });
-    if (r.ok && patch.name) {
-      document.title = patch.name;
-      spaceBrandName = patch.name;
-      setSpaceName(patch.name);
-      paintSpaceName();
-    }
-    return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
-  } catch {
-    return "error";
   }
 }
 // The bridge owns auth and encryption; the donation app never sees either.
@@ -6222,7 +5970,7 @@ setSetupBridge({
   },
   ...peopleBridge, // peoplebridge.js: people, reports, the audit log
   ...joinLinksBridge({ adminAuth, loadThreads, people }), // joinlinksbridge.js
-  ...settingsBridge({ sealed: () => serverBrandingSealed, save: saveGroupSettings }), // settingsbridge.js: the space's settings
+  ...settingsBridge, // settingsbridge.js: the space's settings
   resolveReport: async (id, action) => {
     try {
       const r = await fetch(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, {
@@ -6290,8 +6038,8 @@ setSetupBridge({
       return false;
     }
   },
-  setGroupName: (name) => saveGroupSettings({ name }),
-  setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
+  setGroupName: (name) => saveBranding({ name }),
+  setContactEmail: (email) => saveBranding({ admin_email: email }),
   // Adopt a photo the admin just SENT in the chat as the server photo: fetch +
   // decrypt the attachment (it's an ordinary E2E blob) straight to bytes — NOT
   // via an object URL; the page CSP's connect-src 'self' blocks fetch(blob:) —
@@ -6303,14 +6051,7 @@ setSetupBridge({
       const plain = await loadBlobBytes(att.id, threadId);
       if (!plain) return false;
       const { bytes } = await processImage(new Blob([plain], { type: att.type || "image/jpeg" }), 400);
-      // Sealed: the plaintext endpoint 409s — the photo rides a re-seal instead.
-      if (serverBrandingSealed) return sealServerPhoto(bytes, "image/jpeg", alt);
-      const r = await fetch("/api/admin/server-avatar?alt=" + encodeURIComponent(alt || ""), {
-        method: "POST",
-        headers: { Authorization: "Bearer " + session.token },
-        body: bytes,
-      });
-      return r.ok;
+      return await saveBrandingPhoto(bytes, alt);
     } catch {
       return false;
     }
@@ -6330,14 +6071,7 @@ setSetupBridge({
         if (!f) return resolve(null);
         try {
           const { bytes } = await processImage(f, 400);
-          // Sealed: the plaintext endpoint 409s — the photo rides a re-seal instead.
-          if (serverBrandingSealed) return resolve(await sealServerPhoto(bytes, "image/jpeg", alt));
-          const r = await fetch("/api/admin/server-avatar?alt=" + encodeURIComponent(alt || ""), {
-            method: "POST",
-            headers: { Authorization: "Bearer " + session.token },
-            body: bytes,
-          });
-          resolve(r.ok);
+          resolve(await saveBrandingPhoto(bytes, alt));
         } catch {
           resolve(false);
         }
@@ -6419,19 +6153,17 @@ setSetupBridge({
   // read live so the panel reflects a seal done in another tab.
   brandingSealed: async () => {
     try {
-      const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
-      return !!g.sealed;
+      return (await readBranding()).sealed;
     } catch {
-      return serverBrandingSealed;
+      return brandingSealed();
     }
   },
-  brandingSeal: () => sealBrandingNow(),
-  brandingUnseal: () => unsealBrandingNow(),
+  brandingSeal: sealBranding,
+  brandingUnseal: unsealBranding,
   // A displayable space-photo URL: the plaintext endpoint normally, a
   // decrypted object URL while sealed (raw /api/server-avatar would be
   // ciphertext — a broken <img>). Null when sealed with no openable photo.
-  serverAvatarURL: async () =>
-    serverBrandingSealed ? sealedServerAvatarURL() : "/api/server-avatar?t=" + Date.now(),
+  serverAvatarURL: () => brandingPhotoURL(),
   openAdmin,
   // What the roster in hand says, once it's been read; isAdmin asks the server.
   notAdmin: () => roster.some((e) => e.user_id === myUserId) && !isAdmin(),

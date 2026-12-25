@@ -4,9 +4,10 @@
 // shell.js; core behaviours go through the verbs seam (docs/shell-modules.md),
 // state through shellstate.js.
 import { verbs } from "/static/shellverbs.js";
-import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, instanceKey, threadKeyB64, unread, hidden, dmClosed, setNicknames, setActiveId, setThreads, embed, ENABLE_BOTS, ENABLE_MEMBER_APPS, PLACES_UI, ACTIVE_KEY, MAX_UPLOAD, tiers, tierKeys, tierKeyB64, pinned, muted, sealedBranding } from "/static/shellstate.js";
+import { session, roster, myUserId, threads, threadKeys, activeId, nicknames, threadName, instanceKey, threadKeyB64, unread, hidden, dmClosed, setNicknames, setActiveId, setThreads, embed, ENABLE_BOTS, ENABLE_MEMBER_APPS, PLACES_UI, ACTIVE_KEY, MAX_UPLOAD, tiers, tierKeys, tierKeyB64, pinned, muted } from "/static/shellstate.js";
 import { wrapThreadKey, decrypt, encrypt, encryptBytes } from "/static/crypto.js";
 import { processImage } from "/static/media.js";
+import { readBranding } from "/static/sealedbranding.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl, avatarURLs } from "/static/avatars.js";
 import { searchIdx } from "/static/searchui.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
@@ -716,13 +717,8 @@ export function confirmRemoveFromSpace(uid, onDone) {
 // metadata like the admin name/email, member-gated on /api/group. On a sealed
 // instance the readable values come from the decrypted branding blob.
 async function fetchSpaceInfo() {
-  const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
-  if (g.sealed && sealedBranding) {
-    g.name = sealedBranding.name || "";
-    g.admin_name = sealedBranding.admin_name || "";
-    g.admin_email = sealedBranding.admin_email || "";
-    g.description = sealedBranding.description || "";
-  }
+  const s = await readBranding();
+  const g = { ...s.g, ...s.branding };
   return { g, about: g.description || "" };
 }
 

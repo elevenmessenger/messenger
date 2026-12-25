@@ -57,6 +57,8 @@ func (s *Server) sealBranding(w http.ResponseWriter, r *http.Request) {
 		// Optional: the avatar bytes sealed under the B-derived key
 		// (base64url iv||ct). Empty keeps the current avatar state.
 		AvatarSealed string `json:"avatar_sealed"`
+		// The blob this one was made from (brandingMoved).
+		BrandingWas *string `json:"branding_was"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpjson.Error(w, http.StatusBadRequest, "bad request")
@@ -67,6 +69,11 @@ func (s *Server) sealBranding(w http.ResponseWriter, r *http.Request) {
 		body.BrandingKeySealed == "" || len(body.BrandingKeySealed) > 1024 ||
 		len(body.AvatarSealed) > 2*maxServerAvatarBytes {
 		httpjson.Error(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	s.brandingMu.Lock()
+	defer s.brandingMu.Unlock()
+	if s.brandingMoved(w, body.BrandingWas) {
 		return
 	}
 	// The avatar first: a sealed instance must never keep serving plaintext
@@ -120,16 +127,14 @@ func (s *Server) unsealBranding(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	if !s.db.brandingSealed() {
-		httpjson.Error(w, http.StatusConflict, "branding is not sealed")
-		return
-	}
 	var body struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
 		AdminName   string `json:"admin_name"`
 		AdminEmail  string `json:"admin_email"`
 		AvatarAlt   string `json:"avatar_alt"`
+		// The blob these came from (brandingMoved).
+		BrandingWas *string `json:"branding_was"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpjson.Error(w, http.StatusBadRequest, "bad request")
@@ -137,6 +142,15 @@ func (s *Server) unsealBranding(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Name == "" || utf8.RuneCountInString(body.Name) > 60 {
 		httpjson.Error(w, http.StatusBadRequest, "name must be 1–60 characters")
+		return
+	}
+	s.brandingMu.Lock()
+	defer s.brandingMu.Unlock()
+	if !s.db.brandingSealed() {
+		httpjson.Error(w, http.StatusConflict, "branding is not sealed")
+		return
+	}
+	if s.brandingMoved(w, body.BrandingWas) {
 		return
 	}
 	// Ordered, sealed flag LAST (mirror of sealBranding): restore the
@@ -165,6 +179,22 @@ func (s *Server) unsealBranding(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// brandingMoved refuses a change made from a blob that isn't the current one,
+// so one admin's can't undo another's: the server can't merge what it can't
+// read. was is empty when the change started unsealed, and missing from a page
+// loaded before this check, which is still let through. Call it with
+// brandingMu held.
+func (s *Server) brandingMoved(w http.ResponseWriter, was *string) bool {
+	if was == nil {
+		return false
+	}
+	if now, _, _ := s.db.getConfig("branding_blob"); now == *was {
+		return false
+	}
+	httpjson.Error(w, http.StatusConflict, "somebody else changed this first")
+	return true
 }
 
 // requireUnsealed guards the plaintext branding setters: while sealed, a
