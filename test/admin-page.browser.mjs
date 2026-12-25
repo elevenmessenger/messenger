@@ -284,13 +284,25 @@ const cases = {
     await until("the answer", () => page.getByText("Only this space's admins can open the admin panel.").isVisible());
   },
   "it couldn't be loaded": async () => {
-    const { page } = await person({ serviceWorkers: "block" });
-    await page.route("**/adminpage.js", (r) => r.abort());
-    await palette(page, "admin");
-    await until("told", () => page.getByText("This page couldn’t be loaded.").isVisible());
-    await page.unroute("**/adminpage.js");
-    await page.getByRole("button", { name: "Try again" }).click();
-    await at(page, "Overview");
+    // The page itself, then one of the files it's made of.
+    for (const file of ["adminpage", "adminpanel-reports"]) {
+      const { page } = await person({ serviceWorkers: "block" });
+      await until("the loading cover to go", () => page.locator("#app-loading").count(), (n) => n === 0);
+      await page.locator(".composer .composer-input").click();
+      await page.keyboard.type("half written");
+      await page.route(`**/${file}.js`, (r) => r.abort());
+      await palette(page, "admin");
+      await until("told", () => page.getByText("This page couldn’t be loaded.").isVisible());
+      await page.getByRole("button", { name: "Try again" }).click(); // still no answer
+      await sleep(500);
+      assert.equal(await page.getByText("This page couldn’t be loaded.").isVisible(), true);
+      await page.unroute(`**/${file}.js`);
+      await page.getByRole("button", { name: "Try again" }).click();
+      await at(page, "Overview");
+      await page.locator(".adminpage button", { hasText: "Back to chats" }).click();
+      await closed(page);
+      assert.equal((await page.locator(".composer .composer-input").innerText()).trim(), "half written");
+    }
   },
   "inside the iPhone and Mac apps, it's still the panel": async () => {
     const who = await person(), { page } = who;
