@@ -213,6 +213,26 @@ const cases = {
     assert.equal(db(`SELECT count(*) FROM users WHERE id='${id}'`), "0");
     assert.equal(await row(page, "Librarian").count(), 0);
   }),
+  "a new bot's link outlasts a read that failed": alone(async () => {
+    const { page } = await opened("/new");
+    await at(page, "Add a bot");
+    await field(page, "Name").fill("Archivist");
+    await page.route("**/api/admin/users", (r) => r.abort());
+    await button(page, "Add this bot").click();
+    await at(page, "Bots");
+    assert.equal(await row(page, "Archivist").count(), 0, "not heard of yet");
+    await page.unroute("**/api/admin/users");
+    await page.evaluate(async () => (await import("/static/shellverbs.js")).verbs.loadRoster());
+    await row(page, "Archivist").click();
+    await at(page, "Archivist");
+    const l = await until("its link", () => field(page, "Link for Archivist").inputValue());
+    assert.ok(parseInviteLink(l));
+    await page.locator(".adminpage-up").click();
+    await at(page, "Bots");
+    await row(page, "Archivist").click();
+    await at(page, "Archivist");
+    assert.equal(await field(page, "Link for Archivist").count(), 0, "once");
+  }),
   "no bots can be added while Bots is off": alone(async () => {
     const { page, load } = await opened();
     await until("on", () => toggle(page, "botsEnabled").isChecked());
