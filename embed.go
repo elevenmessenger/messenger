@@ -115,6 +115,13 @@ var UnitUpdate string
 //go:embed deploy/systemd/lchat-update.timer
 var UnitUpdateTimer string
 
+// 🤖 ServerSemver is the human version of this build, the one the release feed
+// stamps beside its id (deploy/release-server.sh). A space that stays on its
+// major version needs to know which that is.
+//
+//go:embed deploy/SERVER_SEMVER
+var ServerSemver string
+
 // The public status collectors (docs/status.md): two root oneshots, each fired
 // by a 5-minute timer — the SSH access ledger and the fleet hardening posture.
 // They ride the binary (source: deploy/) for the same reason the units do:

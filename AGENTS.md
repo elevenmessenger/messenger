@@ -403,6 +403,17 @@ Frontend module layout:
   is asked where the buttons were (`adminask.js`, People's too), and a half-written
   warning outlasts a new report. Admin's own chat, and the iPhone and Mac apps,
   still show `adminpanel-reports.js`. Browser suite: `test/admin-reports.browser.mjs`.
+- 🤖 `adminprofilepage.js` + `adminserverpage.js` — Admin's Name and photo (the
+  contact, the invitation as it's written, sealing it all) and Server (updates, a
+  test notification, and `#admin/server/repair` for names and photos nobody can
+  open). Words and rules in `adminspacewords.js` (pure, tested); what they read and
+  save is in `settingsbridge.js`, split out of `shell.js` and used by the old panel
+  and the setup conversation too. Browser suite: `test/admin-settings.browser.mjs`.
+- 🤖 `sealedbranding.js` — the space's name, description, photo and contact, sealed
+  or not (`docs/no-plaintext.md`), for everything that reads or changes them. Any
+  admin can seal, unseal or change them, so each change starts from a fresh read
+  and says which blob it was made from (`brandingMoved` in
+  `internal/messenger/branding.go`). Two-browser suite: `test/admin-sealing.browser.mjs`.
 - 🤖 `signout.js` — what someone is asked before signing out of a space: saved,
   the only device, or neither (rules pure, tested).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier

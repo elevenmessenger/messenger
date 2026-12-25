@@ -4,7 +4,7 @@
 // asks, or is let in, and the space's key reaches them from a member's device
 // (joinlinksbridge.js).
 import { h } from "/static/dom.js";
-import { head, repaint, row, rows } from "/static/adminrows.js";
+import { head, pick, repaint, row, rows, switchRow } from "/static/adminrows.js";
 import { asker } from "/static/adminask.js";
 import * as W from "/static/adminwords.js";
 import * as L from "/static/adminlinkwords.js";
@@ -14,19 +14,13 @@ import { joinsLabel, openLinkWarning, seatsFullNotice } from "/static/knock.js";
 export const ASKING = "asking", NEW = "new"; // in place of a link's id
 
 export const styles = `
-.adminpage .adminpick { flex-wrap: wrap; }
-.adminpick > .adminrow-text { flex: 1 1 130px; }
-.adminpage .adminpick select { flex: none; width: auto; max-width: 100%; min-height: 40px; font-size: 15px; }
-.adminpage .adminrow.adminswitch { cursor: pointer; }
-.adminpage .adminswitch:has(:focus-visible) { outline: 2px solid var(--ink); outline-offset: -3px; }
 .adminasking { padding: 14px 16px; line-height: 1.45; }
 .adminpage .adminasking h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
 .adminasking h2:focus { outline: none; }
 .adminasking p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .adminasking small { display: block; margin: 4px 0 12px; font-size: 13px; color: var(--muted); }
 .adminasking div { display: flex; flex-wrap: wrap; gap: 10px; }
-.adminform > label { display: block; margin: 0 4px 6px; font-size: 15px; font-weight: 600; }
-.adminpage .adminform > input, .adminpage .adminbyhand { display: block; width: 100%; box-sizing: border-box; margin: 0 0 20px; font-size: 16px; }
+.adminpage .adminbyhand { display: block; width: 100%; box-sizing: border-box; margin: 0 0 20px; font-size: 16px; }
 .adminpage .adminform .admin-fieldset { margin: 0 0 20px; background: var(--panel); border-radius: 14px; }
 .adminpage .adminform .admin-fieldset legend { font-size: 15px; }
 `;
@@ -46,10 +40,6 @@ export function linkStore({ bridge, changed }) {
   }, changed };
   return store;
 }
-
-const pick = (key, title, sub, choices, now, onchange) => h("li", null, h("label", { class: "adminrow adminpick" },
-  h("span", { class: "adminrow-text" }, title, sub && h("small", null, sub)),
-  h("select", { "data-key": key, onchange }, choices.map(([v, words, off]) => h("option", { value: String(v), selected: v === now, disabled: !!off }, words)))));
 
 // Past the paid seats an "anyone with the link" link asks an admin instead.
 const seatsNote = ({ seats, links }) => seats && seats.used >= seats.paid && links.some((l) => l.approval === "auto") && h("p", { class: "admin-notice" }, seatsFullNotice(seats.paid));
@@ -83,7 +73,7 @@ export function invitesPage({ bridge, store, qrCanvas }) {
   };
   const list = h("div");
   const box = h("div", null, done, list,
-    rows([h("li", null, h("label", { class: "adminrow adminswitch" }, h("span", { class: "adminrow-text" }, L.MEMBERS), h("span", { class: "admin-switch" }, members, h("span", { class: "knob" }))))]),
+    rows([switchRow(members, L.MEMBERS)]),
     rows([row({ key: "admin", title: L.ADMIN, sub: L.ADMIN_SUB, onclick: inviteAdmin })]));
   return {
     box,

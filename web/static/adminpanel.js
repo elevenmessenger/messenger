@@ -158,7 +158,7 @@ export function render(state, el, ctx) {
 
   // 🤖 topic: which of the page's topics it belongs to (admintopics.js). The
   // thread's own panel shows them all, one after another.
-  // Admin's page has its own Reports and Invites and links, and hands in own.
+  // Admin's page has pages of its own for most of them, and hands in own.
   const has = (topic) => !(ctx.own || []).includes(topic);
   const section = (title, topic) => {
     const s = document.createElement("div");
@@ -234,12 +234,12 @@ export function render(state, el, ctx) {
   previewDesc.className = "admin-preview-desc";
   previewDesc.style.display = "none";
   preview.append(previewGlyph, previewPhoto, previewTitle, previewSub, previewDesc);
-  root.appendChild(preview);
+  if (has("profile")) root.appendChild(preview);
   const previewCaption = document.createElement("div");
   previewCaption.className = N.cls("preview-caption");
   previewCaption.dataset.topic = "profile";
   previewCaption.textContent = "What people see when you invite them";
-  root.appendChild(previewCaption);
+  if (has("profile")) root.appendChild(previewCaption);
 
   const paintPreview = (name, hasPhoto, alt) => {
     previewTitle.textContent = "You're invited to " + (name || "your space");

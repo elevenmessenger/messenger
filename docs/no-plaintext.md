@@ -173,6 +173,9 @@ servers are never sent one."*
 3. New-space setup seals by default; existing admins get a console nudge.
 4. Renaming re-seals under the same B. B rotates only with a deliberate
    admin action (which re-mints links); expected never, like the instance key.
+   The server can't merge two admins' changes, so each re-seal says which blob
+   it was made from (`branding_was`) and gets a 409 if that's no longer the
+   current one; the page reads again and redoes its change.
 
 ## The plan (small PRs, in order)
 

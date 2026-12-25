@@ -563,6 +563,31 @@ func TestGroupNameEndpoints(t *testing.T) {
 	}
 }
 
+// 🤖 A name's length is in characters, not bytes: "Ó" is two bytes, and a page
+// that allows 60 of them mustn't have them refused.
+func TestNamesAreCountedInCharacters(t *testing.T) {
+	ts, _ := newTestServer(t)
+	for _, c := range []struct {
+		field string
+		n     int
+		want  int
+	}{{"name", 60, 200}, {"name", 61, 400}, {"admin_name", 60, 200}, {"admin_name", 61, 400}} {
+		body := map[string]string{"name": "Choir"}
+		body[c.field] = strings.Repeat("Ó", c.n)
+		b, _ := json.Marshal(body)
+		if r := adminPost(t, ts.URL+"/api/admin/group", string(b)); r.StatusCode != c.want {
+			t.Errorf("%s of %d: %d, want %d", c.field, c.n, r.StatusCode, c.want)
+		}
+	}
+	sealTestBranding(t, ts.URL)
+	for _, c := range []struct{ n, want int }{{61, 400}, {60, 200}} {
+		b, _ := json.Marshal(map[string]string{"name": strings.Repeat("Ó", c.n)})
+		if r := adminPost(t, ts.URL+"/api/admin/branding/unseal", string(b)); r.StatusCode != c.want {
+			t.Errorf("unsealing with %d: %d, want %d", c.n, r.StatusCode, c.want)
+		}
+	}
+}
+
 func TestGroupNameEscapedInHTML(t *testing.T) {
 	ts, _ := newTestServer(t)
 	adminPost(t, ts.URL+"/api/admin/group", `{"name":"<script>x</script>"}`)
