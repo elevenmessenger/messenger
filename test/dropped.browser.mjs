@@ -128,7 +128,7 @@ const CASES = {
     await until("five more tries", () => p.loads.length, (n) => n === 6, 45);
     await sleep(12000);
     assert.equal(p.loads.length, 6);
-    assert.match(await p.feed(), /Couldn't load your chats\. Try reloading\./);
+    assert.match(await p.feed(), /Your chats couldn’t be loaded\. They’ll open here once your space can be reached\. If they don’t, try reloading\./);
   },
   "a page inside an app doesn't load itself again": async () => {
     const p = await open((path) => path === "/static/shell.js" && "lose", { before: `window.__lchatEmbed = { token: "x", threadId: "y" }` });

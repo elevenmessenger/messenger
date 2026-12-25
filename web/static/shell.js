@@ -1421,7 +1421,7 @@ async function boot() {
     if (!cachePainted) {
       app.innerHTML =
         `<div class="center"><div class="card"><h1>Something went wrong</h1>` +
-        `<p>Couldn't load your chats. Try reloading.</p></div></div>`;
+        `<p>Your chats couldn’t be loaded. They’ll open here once your space can be reached. If they don’t, try reloading.</p></div></div>`;
       startAgain();
     }
   } finally {
