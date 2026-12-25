@@ -1549,14 +1549,14 @@ func (db *DB) adoptAdminInvite(inviteID, existingUserID, claimSecret string) (bo
 		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL", time.Now().Unix(), inviteID)
-	if err != nil {
+	if ok, err := takeInviteTx(tx, &ki); err != nil || !ok || !ki.GrantsAdmin {
 		return false, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil // already claimed
-	}
 	if err := setUserRoleTx(tx, existingUserID, "admin"); err != nil {
+		return false, err
+	}
+	// 🤖 Its other links are for the same invite, so they don't make a second admin.
+	if _, err := tx.Exec("UPDATE key_invites SET grants_admin = 0 WHERE user_id = ? AND used_at IS NULL", ki.UserID); err != nil {
 		return false, err
 	}
 	// Mark setup as complete so existing members don't see the setup flow.
@@ -1584,33 +1584,40 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 	if !validClaimSecret(ki.ClaimHash, claimSecret) {
 		return "", false, nil
 	}
-	// A user invite (one that bootstraps a pending DM) is for a not-yet-joined
-	// placeholder. Refuse once that user has joined (signed out or not): otherwise a
-	// second, still-unused invite for them — e.g. a re-send whose earlier link was
-	// already used — could mint a token AS them and overwrite the DM key wrapped to
-	// their real keypair, taking over the account and bricking their chat.
-	if ki.ThreadID != "" && db.hasJoined(ki.UserID) {
-		return "", false, nil
-	}
-	res, err := db.sql.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL", time.Now().Unix(), id)
+	// 🤖 One transaction, so a link used at the same moment as another for the same
+	// person can't also mint a token AS them (takeInviteTx).
+	tx, err := db.sql.Begin()
 	if err != nil {
 		return "", false, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return "", false, nil // already claimed
+	defer tx.Rollback()
+	if ok, err := takeInviteTx(tx, &ki); err != nil || !ok {
+		return "", false, err
 	}
 	// First device = this person is entering the space (an add-device claim
 	// has devices already). Checked before the token insert below creates one.
-	firstDevice := db.deviceCount(ki.UserID) == 0
+	var firstDevice bool
+	if err := tx.QueryRow("SELECT NOT EXISTS (SELECT 1 FROM device_tokens WHERE user_id = ?)", ki.UserID).Scan(&firstDevice); err != nil {
+		return "", false, err
+	}
 	tok, err := tokens.New()
 	if err != nil {
 		return "", false, err
 	}
-	_, err = db.sql.Exec(
+	if _, err = tx.Exec(
 		"INSERT INTO device_tokens(token_hash, user_id, label, created_at) VALUES(?, ?, ?, ?)",
 		tokens.Hash(tok), ki.UserID, deviceLabel, time.Now().Unix(),
-	)
-	if err != nil {
+	); err != nil {
+		return "", false, err
+	}
+	if ki.GrantsAdmin {
+		// A setup invite: its claimer is the (first) admin. Role is authorisation
+		// only — no key material rides on it.
+		if err := setUserRoleTx(tx, ki.UserID, "admin"); err != nil {
+			return "", false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return "", false, err
 	}
 	if firstDevice {
@@ -1636,13 +1643,6 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 		// invited them — recorded so moderation can see a member's way in.
 		if inviter, ok := db.otherThreadMember(ki.ThreadID, ki.UserID); ok {
 			_, _ = db.sql.Exec("UPDATE users SET invited_by = ? WHERE id = ? AND COALESCE(invited_by, '') = ''", inviter, ki.UserID)
-		}
-	}
-	if ki.GrantsAdmin {
-		// A setup invite: its claimer is the (first) admin. Role is authorisation
-		// only — no key material rides on it.
-		if err := db.setUserRole(ki.UserID, "admin"); err != nil {
-			return "", false, err
 		}
 	}
 	return tok, true, nil
@@ -1694,14 +1694,6 @@ func (db *DB) setUserRole(id, role string) error {
 func setUserRoleTx(tx *sql.Tx, id, role string) error {
 	_, err := tx.Exec("UPDATE users SET role = ? WHERE id = ?", role, id)
 	return err
-}
-
-// deviceCount returns how many tokens a user has, i.e. whether they've joined.
-// What a person is told is devicesInUse (owntoken.go).
-func (db *DB) deviceCount(userID string) int {
-	var n int
-	db.sql.QueryRow("SELECT COUNT(*) FROM device_tokens WHERE user_id = ?", userID).Scan(&n)
-	return n
 }
 
 func (db *DB) deviceTokenValid(token string) bool {
@@ -3920,12 +3912,8 @@ func (db *DB) adoptUserInvite(inviteID, existingUserID, wrappedSelf, claimSecret
 	}
 	defer tx.Rollback()
 	// Single-use guard: claim the invite; bail if someone beat us to it.
-	res, err := tx.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL", time.Now().Unix(), inviteID)
-	if err != nil {
+	if ok, err := takeInviteTx(tx, &ki); err != nil || !ok {
 		return "", false, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return "", false, nil
 	}
 	oldLo, oldHi := canonPair(inviter, placeholder)
 	target := ki.ThreadID
