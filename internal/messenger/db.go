@@ -804,6 +804,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 	// name. edited_at is set when a message is edited in place.
 	for _, c := range []string{
 		"ALTER TABLE messages ADD COLUMN author_hash TEXT",
+		"CREATE INDEX IF NOT EXISTS idx_messages_author ON messages(author_hash)",
 		"ALTER TABLE messages ADD COLUMN edited_at INTEGER",
 		// Multi-thread (docs/threads-and-dms.md): which thread a message belongs to,
 		// and each user's ECDH public key (the roster). Both additive over old DBs.
@@ -1839,6 +1840,10 @@ func (db *DB) removeUser(id string) error {
 		}
 		if invitee != id {
 			if _, err := tx.Exec("DELETE FROM users WHERE id = ? AND (public_key IS NULL OR public_key = '')", invitee); err != nil {
+				return err
+			}
+			// 🤖 There's one if their join was cut short.
+			if _, err := tx.Exec("DELETE FROM device_tokens WHERE user_id = ?", invitee); err != nil {
 				return err
 			}
 		}
