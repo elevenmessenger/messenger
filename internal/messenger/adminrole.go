@@ -221,14 +221,6 @@ func (db *DB) setInviteGives(id, userID string, admin bool, tierID, maker string
 	return nil
 }
 
-// spentInvite is true for an unused invite whose person came in by another
-// link. It would let whoever has it in as them, or make them an admin. A link
-// that adds a device carries their key (Wrapped) and is for someone who has
-// joined; a bot's may be made again at any time.
-func (db *DB) spentInvite(ki KeyInvite) bool {
-	return (ki.ThreadID != "" || ki.Wrapped == "" && !db.isAgent(ki.UserID)) && db.hasJoined(ki.UserID)
-}
-
 // keepAdminCopies drops the sealed copies meant for people who aren't admins,
 // and refuses when that leaves none. The sender's page may not have heard yet
 // that someone stopped being an admin, and that mustn't lose their report.
@@ -279,7 +271,7 @@ func (db *DB) adminCount() int {
 // Returns ok=false (no error) if the invite is unknown, used, expired, or has invalid claim secret.
 func (db *DB) adoptAdminInvite(inviteID, existingUserID, claimSecret string) (bool, error) {
 	ki, found, err := db.getKeyInvite(inviteID)
-	if err != nil || !found || ki.Used || ki.Expired || !ki.GrantsAdmin || db.spentInvite(ki) {
+	if err != nil || !found || ki.Used || ki.Expired || !ki.GrantsAdmin {
 		return false, err
 	}
 	if !validClaimSecret(ki.ClaimHash, claimSecret) {
@@ -292,12 +284,9 @@ func (db *DB) adoptAdminInvite(inviteID, existingUserID, claimSecret string) (bo
 		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL AND grants_admin = 1", time.Now().Unix(), inviteID)
-	if err != nil {
+	// Not an admin's any more if its maker has stopped being one.
+	if ok, err := takeInviteTx(tx, &ki); err != nil || !ok || !ki.GrantsAdmin {
 		return false, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil // already claimed, or its maker stopped being an admin
 	}
 	// The invite has done its work, so another link to it mustn't do it again.
 	if _, err := tx.Exec("UPDATE key_invites SET grants_admin = 0 WHERE user_id = ? AND used_at IS NULL", ki.UserID); err != nil {

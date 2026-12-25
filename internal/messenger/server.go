@@ -3229,12 +3229,11 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 // getKeyInvite returns the wrapped key for an unused, unexpired invite. The id is
 // the client-derived handle; without the secret the wrapped blob is useless.
 func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
-	ki, found, err := s.db.getKeyInvite(r.PathValue("id"))
+	ki, ok, err := s.db.openInvite(r.PathValue("id"))
 	if err != nil {
 		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	ok := found && !ki.Used && !ki.Expired && !(ki.ThreadID == "" && s.db.spentInvite(ki))
 	resp := map[string]any{"ok": ok}
 	if ok {
 		resp["wrapped"] = ki.Wrapped

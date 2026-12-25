@@ -7,7 +7,7 @@ import (
 )
 
 // 🤖 A link made again for someone who hasn't used theirs (setInviteGives), and
-// what's left of the links they didn't use (spentInvite).
+// what's left of the links they didn't use (inviteuse.go).
 
 func TestALinkMadeAgainGivesWhatTheLastOneDid(t *testing.T) {
 	ts, srv := newTestServer(t)
