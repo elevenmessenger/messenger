@@ -93,6 +93,9 @@ can't drift (a `BuildPayload` byte-stability test pins the NSE contract).
   HTTP **410** (the instance prunes the token); Apple 2xx → 200; anything else →
   502. Relay-internal errors (401/429/400/413/502) are **never** 410 and never
   echo `BadDeviceToken`, so a transient failure can't trigger a false prune.
+  🤖 `DeviceTokenNotForTopic` (the token belongs to an app with another bundle
+  id) is a 410 too, but only once Apple has taken a push from this relay since
+  it started: a mistyped topic gets that same answer for every token.
 
 ## 🤖 Approval pings from home
 

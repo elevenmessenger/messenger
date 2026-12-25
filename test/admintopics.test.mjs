@@ -38,7 +38,7 @@ test("the page's parts are all the files the chats don't load first", () => {
     if (into.has(path)) return into;
     into.add(path);
     const src = readFileSync(new URL(root + path), "utf8");
-    for (const m of src.matchAll(/^(?:import|export)\b[^;"]*?(?:from\s*)?"([^"]+\.js)"/gm))
+    for (const m of src.matchAll(/^(?:import|export)\b[^;"=]*?(?:from\s*)?"([^"]+\.js)"/gm))
       load(m[1].startsWith("/") ? m[1] : new URL(root + path + "/../" + m[1]).href.slice(root.length), into);
     return into;
   };

@@ -97,7 +97,8 @@ func TestValidClaimSecret(t *testing.T) {
 // (which the server stores, and a DB thief would have) is not enough.
 func TestClaimKeyInviteRequiresSecret(t *testing.T) {
 	db := newTestDB(t)
-	if err := db.createKeyInvite("inv1", "u1", "", testClaimHash, 0); err != nil {
+	uid, _ := db.createUser("")
+	if err := db.createKeyInvite("inv1", uid, "", testClaimHash, 0); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	// A DB thief who only has the stored id can't produce the preimage.

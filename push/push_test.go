@@ -24,6 +24,8 @@ const testAdmin = "test-admin-token"
 const (
 	liveDevice = "aaaaaaaa"
 	deadDevice = "deadbeef"
+	// 🤖 issued to an app with another bundle id
+	otherAppDevice = "0123abcd"
 )
 
 func testKeyPEM(t *testing.T) string {
@@ -45,6 +47,11 @@ func newTestRelay(t *testing.T) *httptest.Server {
 		toApple.Store(string(b))
 		if strings.Contains(r.URL.Path, deadDevice) {
 			w.WriteHeader(http.StatusGone)
+			return
+		}
+		if strings.Contains(r.URL.Path, otherAppDevice) {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"reason":"DeviceTokenNotForTopic"}`))
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -149,6 +156,25 @@ func TestPushGonePassthrough(t *testing.T) {
 	// instance prunes it.
 	if got := push(t, base, tok, deadDevice, ""); got != http.StatusGone {
 		t.Errorf("dead device: want 410, got %d", got)
+	}
+}
+
+// 🤖 The space only prunes on a 410, so another app's token gets one, but not
+// while the relay's own topic is unproven (internal/apns § post).
+func TestPushAnotherAppsToken(t *testing.T) {
+	base := newTestRelay(t).URL
+	_, tok := mint(t, base, "test.example.com")
+	for _, step := range []struct {
+		device string
+		want   int
+	}{
+		{otherAppDevice, http.StatusBadGateway},
+		{liveDevice, http.StatusOK},
+		{otherAppDevice, http.StatusGone},
+	} {
+		if got := push(t, base, tok, step.device, ""); got != step.want {
+			t.Errorf("%s: want %d, got %d", step.device, step.want, got)
+		}
 	}
 }
 
