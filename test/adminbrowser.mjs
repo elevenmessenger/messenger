@@ -29,8 +29,8 @@ export const post = async (p, body, bearer) => {
 export const sql = (q) => execFileSync("sqlite3", [space.dir + "/space.db", ".timeout 5000", q]);
 
 // member: someone in the space, with one ordinary chat, on their own in it or
-// with somebody they know.
-export async function member({ role = "admin", knows } = {}) {
+// with somebody they know. keyless: nobody has given them the space's key.
+export async function member({ role = "admin", knows, keyless } = {}) {
   const T = C.randomSecret(), inv = await C.deriveInvite(T);
   await post("/api/admin/key-invites", { id: inv.id, wrapped: "", claim_hash: inv.claimHash }, ADMIN);
   const { token } = await post(`/api/key-invite/${inv.id}/claim`, { claim_secret: inv.claimSecret });
@@ -41,7 +41,7 @@ export async function member({ role = "admin", knows } = {}) {
   const gk = await C.generateKey();
   const { thread_id } = await post("/api/threads", { token, kind: "group", name_blob: await C.encrypt(gk.key, { name: "Rota" }), members: await Promise.all([{ id: user_id, kp }, ...(knows || [])].map(async (m) => ({ user_id: m.id, wrapped: await C.wrapThreadKey(gk.b64, m.kp.publicKey) }))) });
   founder ||= { token, key: await C.generateKey() };
-  await post("/api/instance-key", { token: founder.token, grants: [{ user_id, wrapped: await C.wrapThreadKey(founder.key.b64, kp.publicKey) }] });
+  if (!keyless) await post("/api/instance-key", { token: founder.token, grants: [{ user_id, wrapped: await C.wrapThreadKey(founder.key.b64, kp.publicKey) }] });
   return { token, kp, id: user_id, thread: thread_id };
 }
 // founder: the first one in, who has the space's key to give to the others. A

@@ -5,6 +5,7 @@
 //
 // The name, photo, description and contact may be sealed: sealedbranding.js reads
 // and changes those either way.
+import { startWithNewKey } from "/static/newspacekey.js";
 import { adminAuth } from "/static/peoplebridge.js";
 import { readBranding, removeBrandingPhoto, saveBranding } from "/static/sealedbranding.js";
 
@@ -76,7 +77,7 @@ export const settingsBridge = {
     const r = await send("POST", "/api/admin/test-push");
     return r.ok ? (await r.json()).sent : null;
   },
-  // Forgets the key to the space's names and photos (#785). The next person
-  // to open the space makes a new one.
-  resetSpaceKey: async () => (await send("POST", "/api/admin/instance-key/reset")).ok,
+  // Forgets the key to the space's names and photos (#785) and makes a new one:
+  // "made", "forgotten" or "".
+  resetSpaceKey: startWithNewKey,
 };

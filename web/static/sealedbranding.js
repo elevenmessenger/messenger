@@ -7,9 +7,9 @@
 // here trusts what was read earlier: every change starts from a fresh read, and
 // says which blob it started from, which the server refuses if it's no longer
 // the one it has (branding.go). A refused change starts again from what's there.
-import { b64urlToBytes, bytesToB64url, decrypt, decryptBytes, deriveBrandingKey, encrypt, encryptBytes, mintBrandingKey } from "/static/crypto.js";
+import { b64urlToBytes, bytesToB64url, decrypt, decryptBytes, deriveBrandingKey, encrypt, encryptBytes, importKey, mintBrandingKey, unwrapThreadKey } from "/static/crypto.js";
 import { adminAuth } from "/static/peoplebridge.js";
-import { brandingB, instanceKey, session, setBrandingB } from "/static/shellstate.js";
+import { brandingB, instanceKey, instanceKeyB64, session, setBrandingB } from "/static/shellstate.js";
 
 const KEPT = "lchat_branding_b"; // this browser's copy of B
 const TRIES = 4;
@@ -69,6 +69,20 @@ export async function readBranding() {
   return s;
 }
 
+// spaceKey is the space's key as it is now: { key, b64 }, or null when this
+// person hasn't got it. The one this page has may be from before an admin
+// started with a new one, and a copy locked with that is no use to anybody.
+export async function spaceKey() {
+  // A page inside today's apps is given the key, and has nothing to open one with.
+  if (!session.userPriv) return instanceKey && { key: instanceKey, b64: instanceKeyB64 };
+  const r = await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`);
+  if (!r.ok) throw new Error("space key: " + r.status);
+  const { wrapped } = await r.json();
+  if (!wrapped) return null;
+  const b64 = await unwrapThreadKey(wrapped, session.userPriv);
+  return { key: await importKey(b64), b64 };
+}
+
 const post = (path, body) => fetch(path, { method: "POST", headers: adminAuth(), body: JSON.stringify(body) });
 const answer = (r) => (r.ok ? "ok" : r.status === 409 ? "again" : r.status === 400 ? "invalid" : "error");
 
@@ -85,7 +99,8 @@ async function changing(change) {
 }
 
 async function reseal(s, patch, photo) {
-  if (!s.branding || !instanceKey) return "error";
+  const space = s.branding && (await spaceKey());
+  if (!space) return "error";
   // The server can't see inside, so its rule for a name is kept here.
   if (patch.name !== undefined && (!patch.name.trim() || [...patch.name].length > 60)) return "invalid";
   const branding = { ...s.branding, ...patch }, blob = await encrypt(s.key, branding);
@@ -93,7 +108,7 @@ async function reseal(s, patch, photo) {
     branding_was: s.blob,
     branding_blob: blob,
     branding_salt: s.salt,
-    branding_key_sealed: await encrypt(instanceKey, { b: s.b }),
+    branding_key_sealed: await encrypt(space.key, { b: s.b }),
     ...(photo && { avatar_sealed: bytesToB64url(await encryptBytes(s.key, photo)) }),
   }));
   if (r === "ok") {
@@ -163,10 +178,11 @@ export async function brandingPhotoURL(s) {
 // everything readable in the same request.
 export const sealBranding = () => changing(async (s) => {
   if (s.sealed) return "ok"; // somebody else just did
-  if (!instanceKey) return "error";
+  const space = await spaceKey();
+  if (!space) return "error";
   const { g } = s, b = mintBrandingKey(), salt = bytesToB64url(crypto.getRandomValues(new Uint8Array(16))), key = await deriveBrandingKey(b, salt);
   const branding = { name: g.name || "", description: g.description || "", admin_name: g.admin_name || "", admin_email: g.admin_email || "", avatar_alt: g.avatar_alt || "", avatar_mime: "" };
-  const body = { branding_was: "", branding_salt: salt, branding_key_sealed: await encrypt(instanceKey, { b }) };
+  const body = { branding_was: "", branding_salt: salt, branding_key_sealed: await encrypt(space.key, { b }) };
   if (g.avatar) {
     // The server drops a readable photo it gets no sealed one for, so without
     // this one nothing is written.

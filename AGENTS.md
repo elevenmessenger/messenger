@@ -368,6 +368,9 @@ Frontend module layout:
   fragment).
 - `onboardingui.js` — one Eleven: the scripted setup/welcome conversations +
   the quick forms, bridging the flow engine into the chat app.
+- 🤖 `newspacekey.js` — "Start with a new key" (Admin → Server): forgets the
+  space's key, makes the new one at once, and puts the sealed name's key under it
+  (`sealedbranding.js`'s `spaceKey()` is the key as the server has it now).
 - 🤖 `owntoken.js` — moves a browser off the saved list's token onto one of its
   own, so signing out can't cancel the list's (server: `owntoken.go`; the why:
   `docs/accounts-and-recovery.md § Each browser has its own token`).

@@ -175,7 +175,7 @@ import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportShe
 import { parseInviteFragment, buildInviteLink, parseInviteLink } from "/static/invite.js";
 import { joinLinksBridge } from "/static/joinlinksbridge.js";
 import { settingsBridge } from "/static/settingsbridge.js";
-import { brandingPhotoURL, brandingSealed, onBrandingName, readBranding, saveBranding, saveBrandingPhoto, sealBranding, unsealBranding } from "/static/sealedbranding.js"; // the space's name and photo, sealed or not
+import { brandingPhotoURL, brandingSealed, onBrandingName, readBranding, saveBranding, saveBrandingPhoto, sealBranding, spaceKey, unsealBranding } from "/static/sealedbranding.js"; // the space's name and photo, sealed or not
 import { adminAuth, peopleBridge, people, meet, removeFromSpace, banFromSpace } from "/static/peoplebridge.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
@@ -230,7 +230,7 @@ Object.assign(verbs, {
   loadTiers, setNickname, syncThreadKeysToSW,
   inviteSomeone, resolveAppThread, markThreadRead, billingDate, levelPrice, inviteAllowed,
   decryptRosterLabels, openThreadById, seedAppState, welcomePending, isAdmin,
-  removeFromSpace, banFromSpace, loadRoster,
+  removeFromSpace, banFromSpace, loadRoster, setupInstanceKey, onInstanceKeyReady,
   cacheTiersRaw, existingDM, createThread,
   manageGroupApps, openSpaceApp, openInView, openAdmin, closeAdmin,
 });
@@ -7181,13 +7181,13 @@ function connectWS() {
       // claimed member). The inviter shares the joiner's pending DM, so their
       // roster includes the joiner and the grant flows; an unseen/forged nudge
       // is simply ignored (the joiner re-nudges until a holder who sees them is
-      // online).
+      // online). The key is read again first: this page's may be the old one.
       if (instanceKeyB64 && msg.user_id) {
         try {
-          await loadRoster();
+          const [now] = await Promise.all([spaceKey(), loadRoster()]);
           const target = roster.find((e) => e.user_id === msg.user_id && e.public_key);
-          if (target) {
-            const wrapped = await wrapThreadKey(instanceKeyB64, target.public_key);
+          if (target && now) {
+            const wrapped = await wrapThreadKey(now.b64, target.public_key);
             await fetch("/api/instance-key", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -7201,9 +7201,9 @@ function connectWS() {
     }
     if (msg.type === "instance_key_granted") {
       // A holder just wrapped the instance key to us. Pick it up live (fetch +
-      // unwrap) so an open tab recovers names + photos — and publishes our own
-      // name — without waiting for a reload.
-      if (!instanceKey) {
+      // unwrap) so an open tab recovers names + photos, and publishes our own
+      // name, without a reload. The same when an admin has started a new one.
+      if (!instanceKey || (await spaceKey().catch(() => null))?.b64 !== instanceKeyB64) {
         await setupInstanceKey();
         await onInstanceKeyReady();
       }
