@@ -64,6 +64,27 @@ const cases = {
     assert.ok(!here(other));
     assert.equal(String(sql(`SELECT count(*) FROM audit_log WHERE action='member.banned' AND subject_id='${other.id}'`)).trim(), "1");
   },
+  "someone who pays": async () => {
+    const who = await boss("Wren Dale"), { page, other, errors } = who, said = "Their payments for access levels stop straight away. Nothing is refunded automatically.";
+    await who.card();
+    await press(page, "Remove from the space");
+    await sheets(page, 2);
+    assert.ok(!(await top(page).innerText()).includes("payments"), "nothing about it for someone who doesn't");
+    await press(page, "Cancel");
+    // They start paying while the page is open, for a level that isn't on sale any more.
+    sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-w','Reeds',1); INSERT INTO user_tiers(tier_id,user_id,created_at,status,ext_sub,ext_account) VALUES('lvl-w','${other.id}',1,'active','sub_w','acct_w');`);
+    for (const [what, name] of [["Remove from the space", `Remove Wren Dale from this space? Their messages will be deleted too. ${said} This can’t be undone.`], ["Remove and ban", `Remove and ban Wren Dale? Their messages will be deleted too, and the key they use now won’t work on any invite. They could still come back as a new person, if someone invites them. ${said} This can’t be undone.`]]) {
+      await press(page, what);
+      await top(page).and(page.getByRole("dialog", { name })).waitFor();
+      await press(page, "Cancel");
+      await sheets(page, 1);
+    }
+    await press(page, "Remove from the space");
+    await press(page, "Remove from the space");
+    await sheets(page, 0);
+    assert.equal(String(sql("SELECT account || ' ' || guessed FROM ending_subs WHERE ext_sub='sub_w'")).trim(), "acct_w 0", "and it's on the list to end");
+    assert.deepEqual(errors, []);
+  },
   "from the chat's menu": async () => {
     const who = await boss("Orla Finch"), { page, other } = who;
     await who.chat();

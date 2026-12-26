@@ -2372,6 +2372,8 @@ type Tier struct {
 	// Needs: the public key of each member still without a copy, for whoever
 	// has one to hand on (levelkeys.go).
 	Needs map[string]string `json:"needs,omitempty"`
+	// Paying: for an admin, who has a payment coming up for it (levelpeople.go).
+	Paying []string `json:"paying,omitempty"`
 	// KeyLost: the key was minted but every holder is gone — unrecoverable
 	// (grants are refused with 410); the level should be deleted and remade.
 	KeyLost bool `json:"key_lost,omitempty"`
@@ -2823,6 +2825,11 @@ func (db *DB) listTiers(userID string, isAdmin bool) ([]Tier, error) {
 	}
 	for i := range out {
 		insider := isAdmin || out[i].Mine
+		if isAdmin {
+			if out[i].Paying, err = db.tierPayingIDs(out[i].ID); err != nil {
+				return nil, err
+			}
+		}
 		if insider {
 			if out[i].Members, err = db.tierMemberIDs(out[i].ID); err != nil {
 				return nil, err
@@ -2844,19 +2851,6 @@ func (db *DB) listTiers(userID string, isAdmin bool) ([]Tier, error) {
 		out[i].Hidden = out[i].Mine && out[i].Visibility == "user" && !myVisible[i]
 	}
 	return out, nil
-}
-
-// publicTierMemberIDs is the member list an OUTSIDER may see: all for 'shown',
-// none for 'hidden', the opted-in subset for 'user'.
-func (db *DB) publicTierMemberIDs(tierID, visibility string) ([]string, error) {
-	switch visibility {
-	case "hidden":
-		return []string{}, nil
-	case "user":
-		return db.idColumn("SELECT user_id FROM user_tiers WHERE tier_id = ? AND COALESCE(visible, 1) = 1", tierID)
-	default: // shown
-		return db.tierMemberIDs(tierID)
-	}
 }
 
 // setTierVisibility sets a level's admin policy ('shown'|'hidden'|'user').

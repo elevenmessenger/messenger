@@ -53,8 +53,8 @@ export const pick = (key, title, sub, choices, now, onchange) => h("li", null, h
   h("span", { class: "adminrow-text" }, title, sub && h("small", null, sub)),
   h("select", { "data-key": key, onchange }, choices.map(([v, words, off]) => h("option", { value: String(v), selected: v === now, disabled: !!off }, words)))));
 // switchRow is a line that's a switch. input is the checkbox, made and kept by
-// whoever asks.
-export const switchRow = (input, title, sub) => h("li", null, h("label", { class: "adminrow adminswitch" },
+// whoever asks, and face is for a person's.
+export const switchRow = (input, title, sub, face) => h("li", null, h("label", { class: "adminrow adminswitch" }, face && avatarFace(face),
   h("span", { class: "adminrow-text" }, title, sub && h("small", null, sub)), h("span", { class: "admin-switch" }, input, h("span", { class: "knob" }))));
 export const rows = (items) => h("ul", { class: "adminrows" }, items);
 export const head = (text) => h("h2", { class: "adminhead" }, text);

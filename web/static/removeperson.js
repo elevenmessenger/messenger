@@ -4,7 +4,7 @@
 // Showing any of it is a nicety: the server asks again who's an admin.
 import { h } from "/static/dom.js";
 import * as W from "/static/adminwords.js";
-import { nicknames, roster, threads } from "/static/shellstate.js";
+import { nicknames, roster, threads, tiers } from "/static/shellstate.js";
 import { verbs } from "/static/shellverbs.js";
 import { displayNameFor } from "/static/ui.js";
 
@@ -27,7 +27,8 @@ export function removeButtons(ask) {
 export function askRemove(uid, { ban = false, closeThread, onDone }) {
   const who = nameOf(uid);
   if (!who) return;
-  const { body, yes } = ban ? W.ASK.ban(who) : W.ASK.remove(who);
+  const words = () => W.ASK[ban ? "ban" : "remove"](who, W.paying(tiers, uid));
+  const { body, yes } = words();
   const backdrop = verbs.modal(), card = backdrop.querySelector(".sheet");
   const problem = h("p", { class: "sheet-error", role: "status" });
   const cancel = h("button", { type: "button", class: "secondary", onclick: () => working || backdrop.close() }, "Cancel");
@@ -65,6 +66,8 @@ export function askRemove(uid, { ban = false, closeThread, onDone }) {
   backdrop.addEventListener("click", (e) => { if (working && e.target === backdrop) e.stopImmediatePropagation(); }, true);
 
   card.setAttribute("aria-labelledby", "removeask");
-  card.append(h("p", { id: "removeask" }, body), problem, h("div", { class: "sheet-acts" }, go, cancel));
+  const question = h("p", { id: "removeask" }, body);
+  verbs.loadTiers().then(() => { question.textContent = words().body; }); // they may have started paying since
+  card.append(question, problem, h("div", { class: "sheet-acts" }, go, cancel));
   cancel.focus(); // so that a stray Enter removes nobody
 }

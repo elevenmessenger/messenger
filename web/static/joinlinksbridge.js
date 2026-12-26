@@ -10,7 +10,8 @@ import { wrapThreadKey, openSealed } from "/static/crypto.js";
 import { joinLinkURL } from "/static/knock.js";
 import { openOrCreateDM } from "/static/lazysurfaces.js"; // fetched on first use
 import { meet } from "/static/peoplebridge.js";
-import { session, instanceKeyB64, brandingB, threads, threadName } from "/static/shellstate.js";
+import { spaceKey } from "/static/sealedbranding.js";
+import { session, brandingB, threads, threadName } from "/static/shellstate.js";
 
 export function joinLinksBridge({ adminAuth, loadThreads, people }) {
   const post = async (path, body) => {
@@ -97,14 +98,15 @@ export function joinLinksBridge({ adminAuth, loadThreads, people }) {
     decideJoinRequest: async (id, verb) => {
       const r = await post(`/api/admin/join-requests/${encodeURIComponent(id)}/${verb}`);
       if (!r || !r.ok) return false;
-      if (verb === "approve" && instanceKeyB64) {
+      if (verb === "approve") {
         try {
           const { user_id, public_key } = await r.json();
-          if (user_id && public_key) {
+          const space = await spaceKey(); // as it is now, not as it was when this page was loaded
+          if (space && user_id && public_key) {
             await fetch("/api/instance-key", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ token: session.token, grants: [{ user_id, wrapped: await wrapThreadKey(instanceKeyB64, public_key) }] }),
+              body: JSON.stringify({ token: session.token, grants: [{ user_id, wrapped: await wrapThreadKey(space.b64, public_key) }] }),
             });
           }
         } catch {}

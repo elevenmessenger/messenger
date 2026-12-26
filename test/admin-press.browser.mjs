@@ -16,7 +16,7 @@ async function among(called, opts) {
   const who = await name(await member({ role: "member" }), called);
   const { page } = await person({ at: "#admin/people", ...opts });
   // Only them, so the other cases' people can't move the row.
-  await page.locator(".adminsearch").fill(called);
+  await page.locator(".adminsearch:visible").fill(called);
   await until("they're listed", () => row(page, "").count(), (n) => n === 1);
   // The page is drawn while the picture for loading still covers it.
   await row(page, called).click({ trial: true });
