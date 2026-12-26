@@ -43,7 +43,9 @@ public final class AdminModel: ObservableObject {
     @Published var apps = AdminAppState()
     /// The names of those asking, "" for one this admin can't open.
     public var asking: [String] { asks.map(\.name) }
-    @Published private(set) var levels: [(id: String, name: String, members: [String])] = []
+    @Published var levels: [TierRow] = []
+    /// What's being done to them: AdminLevels.swift.
+    @Published var levelState = AdminLevelState()
 
     public let store: ThreadStore
     let api: LChatAPI?
@@ -77,7 +79,7 @@ public final class AdminModel: ObservableObject {
     var waiting: [AdminPerson] { people.filter { !$0.joined && !$0.isAgent } }
     var admins: Int { here.filter(\.isAdmin).count }
     public func person(_ id: String) -> AdminPerson? { people.first { $0.id == id } }
-    func levels(of id: String) -> String { levels.filter { $0.members.contains(id) }.map(\.name).joined(separator: ", ") }
+    func levels(of id: String) -> String { levels.filter { ($0.members ?? []).contains(id) }.compactMap(\.name).joined(separator: ", ") }
 
     func matching(_ search: String) -> [AdminPerson] {
         let q = search.trimmingCharacters(in: .whitespaces)
@@ -108,7 +110,7 @@ public final class AdminModel: ObservableObject {
         async let everyone = api.adminRead("/api/admin/users", Users.self)
         async let filed = api.adminRead("/api/admin/reports", Reports.self)
         async let knocks = api.adminRead("/api/admin/join-requests", Requests.self)
-        async let tiers = try? api.getJSON("/api/tiers", Tiers.self)
+        async let tiers = api.adminRead("/api/tiers?token=" + LChatAPI.piece(api.token), Tiers.self).value
         let (e, f, k, t) = await (everyone, filed, knocks, tiers)
         guard mine == turn else { return }
         if e.forbidden { state = .gone; return }
@@ -130,7 +132,7 @@ public final class AdminModel: ObservableObject {
         asks = opened.1
         reports = opened.2
         // The levels are only words beside a name, so losing them isn't a failure.
-        if let t { levels = (t.tiers ?? []).map { ($0.id, $0.name ?? "", $0.members ?? []) } }
+        if let t { levels = t.tiers ?? [] }
         state = .ready
     }
 

@@ -1,5 +1,5 @@
 // 🤖 The iPhone and Mac Admin say what the web's does. Every piece of text in
-// AdminWords.swift and the four like it, between BEGIN and END, has to be in the web's words too.
+// AdminWords.swift and the others like it, between BEGIN and END, has to be in the web's words too.
 // The parts that change (a name, a number) are cut out on both sides first.
 //   node --test test/adminwords-native.test.mjs
 import { test } from "node:test";
@@ -57,6 +57,14 @@ const apps = ["adminappswords", "adminappspage", "adminbotspage", "aimodels"].ma
 const here = apps.every((f) => existsSync(new URL("../" + f, import.meta.url)));
 test("and in AdminAppWords.swift", { skip: !here && "the web's Apps and bots pages aren't here yet" }, () => {
   const all = web + apps.map(read).join("\n"), { found } = words("AdminAppWords");
+  assert.ok(found.length > 65, "found only " + found.length);
+  assert.deepEqual(found.filter((p) => !all.includes(p)), []);
+});
+
+const levels = ["adminlevelwords", "adminlevelspage"].map((f) => `web/static/${f}.js`);
+const levelsHere = levels.every((f) => existsSync(new URL("../" + f, import.meta.url)));
+test("and in AdminLevelWords.swift", { skip: !levelsHere && "the web's Access levels pages aren't here yet" }, () => {
+  const all = web + levels.map(read).join("\n"), { found } = words("AdminLevelWords");
   assert.ok(found.length > 65, "found only " + found.length);
   assert.deepEqual(found.filter((p) => !all.includes(p)), []);
 });

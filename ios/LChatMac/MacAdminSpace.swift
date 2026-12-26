@@ -1,10 +1,8 @@
 import LChatCore
 import SwiftUI
 
-// 🤖 One space's Admin on the Mac, inside Settings. The first page, People,
-// Invites and links, Reports, Name and photo, Apps and bots, Server and what's in them are native
-// and shared with the iPhone (LChatCore AdminPages). The topics that aren't yet
-// show the panel the web draws for Admin's own thread.
+// 🤖 One space's Admin on the Mac, inside Settings. The pages themselves are
+// shared with the iPhone (LChatCore AdminPages).
 struct MacAdminSpace: View {
     let instance: SavedInstance
     @ObservedObject var store: ThreadStore
@@ -45,15 +43,13 @@ struct MacAdminSpace: View {
     @ViewBuilder private func page(_ place: AdminPlace) -> some View {
         switch place {
         case .home: pages(.home) // its title is the space's name
-        case .topic(let topic) where !topic.isNative:
-            panel.navigationTitle(topic.title).navigationSubtitle(name)
         case .topic(.people), .topic(.invites):
             pages(place).navigationSubtitle(name).toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Invite someone", systemImage: "person.badge.plus") { inviting = true }
                 }
             }
-        case .topic, .person, .report, .log, .asking, .joinLink, .newLink, .repair, .bots, .bot, .newBot, .installed, .app, .pasteApp: pages(place).navigationSubtitle(name)
+        default: pages(place).navigationSubtitle(name)
         }
     }
 
@@ -62,16 +58,6 @@ struct MacAdminSpace: View {
                    openChat: { app.openChat($0, in: instance) },
                    leave: { if route.path.last == place { route.path.removeLast() } }) { p, size in
             NativeChatView.ThreadAvatar(title: p.name.isEmpty ? "?" : p.name, source: store.photo(of: p), size: size)
-        }
-    }
-
-    @ViewBuilder private var panel: some View {
-        if let thread = store.threads.first(where: { $0.appId == "admin" }) {
-            AppWebSurface(instance: instance, thread: thread, myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-                .id(thread.id + "|" + thread.threadKeyB64)
-        } else {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                .task { _ = await store.openOrCreateAppThread(app: "admin", title: "Admin") }
         }
     }
 }

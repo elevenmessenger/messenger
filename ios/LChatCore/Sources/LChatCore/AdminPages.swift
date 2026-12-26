@@ -2,7 +2,8 @@ import SwiftUI
 
 // 🤖 Admin's own pages, drawn natively: the first page (what needs you, then the
 // topics), everyone in the space and one person's page, the reports and what
-// admins have done, the invites and links, the name and photo, the apps and bots, and the server.
+// admins have done, the invites and links, the name and photo, the apps and bots,
+// the access levels, and the server.
 // Shared by the iPhone and the Mac; each supplies its avatars and how a page is
 // opened. The web's are adminoverview.js and adminpeoplepage.js.
 public enum AdminPlace: Hashable {
@@ -25,6 +26,10 @@ public enum AdminPlace: Hashable {
     case installed
     case app(String)
     case pasteApp
+    case level(String)
+    case levelMembers(String)
+    case levelPrice(String)
+    case newLevel
 }
 
 public struct AdminPages<Face: View>: View {
@@ -90,7 +95,11 @@ public struct AdminPages<Face: View>: View {
         case .installed: AdminInstalledPage(model: model, open: open)
         case .app(let name): AdminInstalledAppPage(model: model, name: name, leave: leave).id(name)
         case .pasteApp: AdminPastePage(model: model, open: open, leave: leave)
-        case .topic: EmptyView() // still the web's panel, which the app draws
+        case .topic(.levels): AdminLevelList(model: model, open: open, openChat: openChat)
+        case .level(let id): AdminLevelPage(model: model, id: id, open: open, leave: leave).id(id)
+        case .levelMembers(let id): AdminLevelMembers(model: model, id: id, leave: leave, face: face).id(id)
+        case .levelPrice(let id): AdminLevelPrice(model: model, id: id, leave: leave).id(id)
+        case .newLevel: AdminNewLevelPage(model: model, open: open, leave: leave)
         }
     }
 
@@ -111,6 +120,10 @@ public struct AdminPages<Face: View>: View {
         case .installed: AdminAppWords.installed
         case .app(let name): name
         case .pasteApp: AdminAppWords.pasteTitle
+        case .level(let id): model.level(id)?.name ?? ""
+        case .levelMembers: AdminLevelWords.members
+        case .levelPrice: AdminLevelWords.price
+        case .newLevel: AdminLevelWords.newTitle
         }
     }
 }
