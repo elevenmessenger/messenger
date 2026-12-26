@@ -4,7 +4,7 @@
 // asks, or is let in, and the space's key reaches them from a member's device
 // (joinlinksbridge.js).
 import { h } from "/static/dom.js";
-import { head, pick, repaint, row, rows, switchRow } from "/static/adminrows.js";
+import { head, orSay, pick, repaint, row, rows, switchRow } from "/static/adminrows.js";
 import { asker } from "/static/adminask.js";
 import * as W from "/static/adminwords.js";
 import * as L from "/static/adminlinkwords.js";
@@ -32,8 +32,12 @@ export function linkStore({ bridge, changed }) {
   let turn = 0;
   const store = { got: null, failed: false, read: async () => {
     const mine = ++turn;
-    const [got, info] = await Promise.all([bridge.joinLinks(), bridge.groupInfo()]);
-    if (mine !== turn) return;
+    const [got, info] = await orSay(Promise.all([bridge.joinLinks(), bridge.groupInfo()]), () => {
+      if (store.got) return;
+      store.failed = true;
+      changed();
+    });
+    if (mine !== turn && (store.got || !got || !info)) return; // an older read is only better than nothing
     store.failed = !got || !info;
     if (!store.failed) store.got = { ...got, members: info.userInvites };
     changed();

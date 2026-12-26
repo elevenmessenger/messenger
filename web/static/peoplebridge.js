@@ -34,12 +34,14 @@ async function openName(blob) {
 
 let known = []; // everyone, from the last time they were read
 let reading = null; // one read at a time, however many parts of the page ask
+let since = 0; // when it set off: after 20 seconds, whoever asks gets a new one
 let turn = 0; // so a slow one can't undo what a later one found
 
 // people reads everyone: members, bots, and invites nobody has used. Null when
 // it couldn't.
 export function people() {
-  if (reading) return reading;
+  if (reading && Date.now() - since < 20_000) return reading;
+  since = Date.now();
   const mine = ++turn;
   const read = (async () => {
     try {
@@ -52,7 +54,7 @@ export function people() {
         return { ...u, label, name: displayNameFor(nicknames[u.id], label) || (u.joined ? "Someone" : ""), me: u.id === myUserId };
       }));
       for (const p of list) p.invitedByName = p.invited_by ? list.find((x) => x.id === p.invited_by)?.name || "a former member" : "";
-      if (mine === turn) known = list;
+      if (mine === turn || !known.length) known = list;
       return list;
     } catch {
       return null;

@@ -15,7 +15,7 @@ import { injectStyles } from "/static/appmount.js";
 import { h } from "/static/dom.js";
 import { ICON_CHEVRON_LEFT } from "/static/icons.js";
 import { notesInChat } from "/static/adminchat.js";
-import { fetchFiles } from "/static/lazyparts.js";
+import { PARTS, fetchFiles } from "/static/lazyparts.js";
 import { adminAuth } from "/static/peoplebridge.js";
 import { session, roster, myUserId, threadApp, threadKeys, activeId, unread, ws } from "/static/shellstate.js";
 import { verbs } from "/static/shellverbs.js";
@@ -117,15 +117,6 @@ export function openFromLine(topic) {
   return null;
 }
 
-// PARTS is everything the page is made of that the chats haven't loaded
-// already; test/admintopics.test.mjs works the list out again and compares.
-//
-// They're all fetched before the page is imported, because some browsers
-// (Chrome 151) remember an import that failed: "Try again" would fail without
-// asking the server until the whole page was reloaded, and a reload loses a
-// message that's being edited. A fetch that failed can be made again, and the
-// import then finds the files in the browser's cache.
-export const PARTS = ["adminappsbridge", "adminappspage", "adminappswords", "adminask", "adminbotspage", "adminlevelsbridge", "adminlevelspage", "adminlevelwords", "adminlinkspage", "adminlinkwords", "adminoverview", "adminpage", "adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "adminpeoplepage", "adminprofilepage", "adminreportspage", "adminreportwords", "adminrows", "adminserverpage", "adminspacewords", "adminwords", "aimodels", "contribute-ui", "invitelink"];
 const GATHER = 3000;
 const QUIET = 20_000; // how long to go without hearing anything before saying so
 
@@ -142,7 +133,9 @@ async function follow() {
     const mine = page;
     let made;
     try {
-      await fetchFiles(PARTS.map((name) => name + ".js"), QUIET);
+      // First, because a failed import couldn't be made again (lazyparts.js), and
+      // reloading instead would lose a message that's being edited.
+      await fetchFiles(PARTS.adminpage, QUIET);
       const m = await import("/static/adminpage.js");
       if (page !== mine || !verbs.isAdmin()) return; // closed, or no longer an admin
       if (shown) return shown.show(placeIn(location.hash) || { topic: "", id: "" });
@@ -296,7 +289,7 @@ export function adminFrame(msg) {
   // the Admin stream. Fully closed apps are covered by the plaintext push.
   light("reports");
   const n = Number(msg.n) || 1;
-  banner("New report", n > 1 ? `${n} reports are waiting for review.` : "A report is waiting for review.", "reports");
+  banner("New report", n > 1 ? `${n.toLocaleString()} reports are waiting for review.` : "A report is waiting for review.", "reports");
   writeLine("admin.report", n).catch(() => {});
   return true;
 }
