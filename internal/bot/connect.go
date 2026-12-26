@@ -264,10 +264,11 @@ func (r *Runtime) handleOAuthExchange(threadID string, key []byte, p *connectPay
 // installed). The raw error already went back on the connect.result; a bot
 // with no brain just leaves it at that.
 func (r *Runtime) explainConnectError(threadID string, key []byte, p *connectPayload, errMsg string) {
-	if r.ai == nil {
+	ai := r.ai
+	if ai == nil {
 		return
 	}
-	resp, err := r.ai.create(anthRequest{
+	resp, err := ai.create(anthRequest{
 		Model:     r.model,
 		MaxTokens: 1024,
 		System:    r.systemBlocks(),

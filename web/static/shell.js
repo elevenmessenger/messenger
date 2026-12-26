@@ -7246,25 +7246,9 @@ function connectWS() {
       return;
     }
     if (msg.type === "tier_key_nudge") {
-      // A member of an access level we hold the key for needs their copy. Same
-      // rule as the instance-key nudge: never wrap to a key from a raw frame —
-      // refresh, then wrap only to the PUBLISHED key of a current level member.
-      const b64 = tierKeyB64[msg.tier_id];
-      if (b64 && msg.user_id) {
-        try {
-          await Promise.all([loadRoster(), loadTiers()]);
-          const target = roster.find((e) => e.user_id === msg.user_id && e.public_key);
-          const level = tiers.find((t) => t.id === msg.tier_id);
-          if (target && level && (level.members || []).includes(target.user_id)) {
-            const wrapped = await wrapThreadKey(b64, target.public_key);
-            await fetch(`/api/tiers/${encodeURIComponent(msg.tier_id)}/keys`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ token: session.token, grants: [{ user_id: target.user_id, wrapped }] }),
-            });
-          }
-        } catch {}
-      }
+      // Someone in a level needs its key. Never wrap to a key from a raw frame:
+      // read the levels again, which hands ours to every member without one.
+      if (tierKeyB64[msg.tier_id]) await loadTiers();
       return;
     }
     if (msg.type === "tier_key_granted" || msg.type === "tiers_changed") {
