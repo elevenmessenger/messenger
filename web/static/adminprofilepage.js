@@ -2,7 +2,7 @@
 // photo, who to contact, the invitation people get, and whether all that is
 // sealed (docs/no-plaintext.md). The bridge does the locking.
 import { h } from "/static/dom.js";
-import { head, row, rows, switchRow } from "/static/adminrows.js";
+import { head, orSay, row, rows, switchRow } from "/static/adminrows.js";
 import { FAILED } from "/static/adminwords.js";
 import * as S from "/static/adminspacewords.js";
 
@@ -31,8 +31,12 @@ export function pageStore({ read, changed }) {
   let turn = 0;
   const store = { got: null, failed: false, read: async () => {
     const mine = ++turn;
-    const got = await read();
-    if (mine !== turn) return;
+    const got = await orSay(read(), () => {
+      if (store.got) return;
+      store.failed = true;
+      changed();
+    });
+    if (mine !== turn && (store.got || !got)) return; // an older read is only better than nothing
     store.failed = !got;
     if (got) store.got = got;
     changed();
