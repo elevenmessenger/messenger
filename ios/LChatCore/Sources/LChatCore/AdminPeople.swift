@@ -75,9 +75,9 @@ struct AdminUserRow: Decodable {
     }
 }
 
-/// How a change went: done, refused with the server's own word for why, or it
-/// never got there.
-enum AdminOutcome: Equatable { case ok, refused(String), failed }
+/// How a change went: done, refused with the server's own word for why, not
+/// something it takes, or it never got there.
+enum AdminOutcome: Equatable { case ok, refused(String), invalid, failed }
 
 extension LChatAPI {
     /// A read only an admin gets. Nil when it couldn't be made, which is never
@@ -95,12 +95,19 @@ extension LChatAPI {
     func adminChange(_ path: String, _ body: [String: Any]) async -> AdminOutcome { await adminSend(path, body).outcome }
 
     /// The same, with what came back.
-    func adminSend(_ path: String, _ body: [String: Any]?) async -> (outcome: AdminOutcome, reply: Data?) {
-        guard let url = URL(string: path, relativeTo: baseURL),
-              let data = try? JSONSerialization.data(withJSONObject: body ?? [:]) else { return (.failed, nil) }
+    func adminSend(_ path: String, _ body: [String: Any]?, method: String = "POST") async -> (outcome: AdminOutcome, reply: Data?) {
+        guard let data = try? JSONSerialization.data(withJSONObject: body ?? [:]) else { return (.failed, nil) }
+        return await adminSend(path, data, "application/json", method)
+    }
+
+    /// A JPEG, as it is.
+    func adminUpload(_ path: String, _ photo: Data) async -> AdminOutcome { await adminSend(path, photo, "image/jpeg", "POST").outcome }
+
+    private func adminSend(_ path: String, _ data: Data, _ type: String, _ method: String) async -> (outcome: AdminOutcome, reply: Data?) {
+        guard let url = URL(string: path, relativeTo: baseURL) else { return (.failed, nil) }
         var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpMethod = method
+        req.setValue(type, forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         req.httpBody = data
         guard let (reply, resp) = try? await session.data(for: req) else { return (.failed, nil) }
@@ -109,6 +116,7 @@ extension LChatAPI {
         case 409:
             struct Why: Decodable { let error: String? }
             return (.refused((try? JSONDecoder().decode(Why.self, from: reply))?.error ?? ""), reply)
+        case 400: return (.invalid, reply)
         default: return (.failed, reply)
         }
     }

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
-const web = ["adminwords", "admintopics", "adminpage", "adminpeoplepage", "adminask", "peoplebridge", "adminway", "adminreportwords", "adminreportspage", "adminlinkwords", "adminlinkspage", "knock"].map((f) => read(`web/static/${f}.js`)).join("\n");
+const web = ["adminwords", "admintopics", "adminpage", "adminpeoplepage", "adminask", "peoplebridge", "adminway", "adminreportwords", "adminreportspage", "adminlinkwords", "adminlinkspage", "knock", "adminspacewords", "adminprofilepage", "adminserverpage"].map((f) => read(`web/static/${f}.js`)).join("\n");
 
 // The fixed parts of each "…" in Swift, without the comments.
 function pieces(swift) {
@@ -44,6 +44,12 @@ test("and in AdminReportWords.swift", () => {
 test("and in AdminLinkWords.swift", () => {
   const { found } = words("AdminLinkWords");
   assert.ok(found.length > 70, "found only " + found.length);
+  assert.deepEqual(found.filter((p) => !web.includes(p)), []);
+});
+
+test("and in AdminSpaceWords.swift", () => {
+  const { found } = words("AdminSpaceWords");
+  assert.ok(found.length > 55, "found only " + found.length);
   assert.deepEqual(found.filter((p) => !web.includes(p)), []);
 });
 

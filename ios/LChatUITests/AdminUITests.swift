@@ -27,6 +27,7 @@ import XCTest
         see("Grace and Hugo")
         try check("home")
         try await invites()
+        try await settings()
         press("People")
 
         // Everyone, and a search.
@@ -181,6 +182,65 @@ import XCTest
         try await db("SELECT approval FROM join_links WHERE revoked_at = 0", "auto")
         back()
         see("Anyone with the link. No one has joined yet")
+        back()
+        see("2 reports")
+    }
+
+    /// Name and photo, then Server, and back.
+    private func settings() async throws {
+        press("Name and photo")
+        see("Change photo")
+        try check("profile")
+        press("Describe it")
+        let alt = app.textFields["What’s in the photo?"].firstMatch
+        XCTAssertTrue(alt.waitForExistence(timeout: 5))
+        alt.typeText(", at night\n")
+        see("Saved.")
+        try await db("SELECT value FROM config WHERE key = 'server_avatar_alt'", "A harbour, at night")
+        press("See the invitation")
+        see("You're invited to Harbour Choir")
+        try check("invitation")
+        let email = app.textFields["Email"].firstMatch
+        XCTAssertTrue(look(for: { email.exists && clear(email) }), "no email field")
+        email.tap()
+        email.typeText(" again\n")
+        see("the email address has to be a real one")
+        XCTAssertTrue(look(for: { email.exists && clear(email) }))
+        // After the last letter, which in the largest text takes more than one go.
+        for _ in 0..<5 where (email.value as? String ?? "").contains(".") {
+            email.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+            email.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 60))
+        }
+        app.navigationBars.buttons["Save"].tap()
+        see("Saved.")
+        try await db("SELECT value FROM config WHERE key = 'admin_email'", "")
+        let seal = app.switches["Seal the space's name and photo"].firstMatch
+        see("Messages are always locked, either way.")
+        XCTAssertTrue(look(for: { seal.exists && clear(seal) }), "no switch")
+        seal.switches.firstMatch.tap()
+        see("Sealed. Invite links you make from now on will open it.")
+        try check("sealed")
+        try await db("SELECT value FROM config WHERE key = 'branding_sealed'", "1")
+        try await db("SELECT value FROM config WHERE key = 'group_name'", "")
+        back()
+
+        press("Server")
+        see("Install updates automatically")
+        try check("server")
+        press("Send test notification")
+        see("Sent to 0 devices.")
+        press("Names and photos won’t open")
+        see("Open groups will become invite-only.")
+        try check("repair")
+        press("Start with a new key…")
+        see("What’s listed above can’t be brought back.")
+        choose("Cancel")
+        back()
+        let auto = app.switches["Install updates automatically"].firstMatch
+        XCTAssertTrue(look(for: { auto.exists && clear(auto) }))
+        auto.switches.firstMatch.tap()
+        see("Download new versions automatically")
+        try await db("SELECT value FROM config WHERE key = 'update_auto'", "0")
         back()
         see("2 reports")
     }

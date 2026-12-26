@@ -60,7 +60,7 @@ struct AdminInvites: View {
                             }
                         }
                     }
-                } footer: { if !acts.said.isEmpty { Text(acts.said).foregroundStyle(.primary) } }
+                } footer: { if !acts.said.isEmpty { AdminSaid(acts.said) } }
             }
             .formStyle(.grouped)
             .adminActs(acts)

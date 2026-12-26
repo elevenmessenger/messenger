@@ -51,6 +51,14 @@ private struct AdminActing: ViewModifier {
     }
 }
 
+/// How it went, under a group of lines. `.primary` there is the footer's own
+/// grey, which is too pale to read.
+struct AdminSaid: View {
+    let words: String
+    init(_ words: String) { self.words = words }
+    var body: some View { Text(words).foregroundStyle(Color.primary) }
+}
+
 /// A line that does something here.
 struct AdminButton: View {
     let title: String

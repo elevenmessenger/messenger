@@ -1,7 +1,7 @@
 import Foundation
 
 // 🤖 The space, as far as Admin can tell. Whatever isn't in `gets` fails.
-// AdminModelTests, AdminReportTests and AdminLinkTests ask it things.
+// AdminModelTests, AdminReportTests, AdminLinkTests and AdminSpaceTests ask it things.
 final class AdminServer: URLProtocol {
     nonisolated(unsafe) static var gets: [String: Any] = [:]
     nonisolated(unsafe) static var status: [String: Int] = [:]
@@ -12,16 +12,20 @@ final class AdminServer: URLProtocol {
     nonisolated(unsafe) static var silent: Set<String> = []
     /// What a POST is answered with, when it's more than "ok".
     nonisolated(unsafe) static var replies: [String: Any] = [:]
-    static func reset() { (gets, status, refuse, posts, asks, silent, replies) = ([:], [:], [:], [], 0, [], [:]) }
+    /// What a change does here, and the status it's answered with. A DELETE's path starts with "DELETE ".
+    nonisolated(unsafe) static var does: ((_ path: String, _ body: [String: Any], _ raw: Data, _ url: URL) -> Int?)?
+    static func reset() { (gets, status, refuse, posts, asks, silent, replies, does) = ([:], [:], [:], [], 0, [], [:], nil) }
     static func all(_ path: String) -> [[String: Any]] { posts.filter { $0.path == path }.map(\.body) }
     static func sent(_ path: String) -> [String: Any]? { posts.last { $0.path == path }?.body }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let path = request.url!.path
+        let change = request.httpMethod == "POST" || request.httpMethod == "DELETE"
+        let path = (request.httpMethod == "DELETE" ? "DELETE " : "") + request.url!.path
+        var type: [String: String]?
         var code = Self.status[path] ?? 200, reply: Any = ["ok": true]
-        if request.httpMethod == "POST" {
+        if change {
             var data = request.httpBody ?? Data()
             if let stream = request.httpBodyStream {
                 stream.open()
@@ -29,19 +33,22 @@ final class AdminServer: URLProtocol {
                 while case let n = stream.read(&buffer, maxLength: buffer.count), n > 0 { data.append(contentsOf: buffer[..<n]) }
                 stream.close()
             }
-            Self.posts.append((path, (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]))
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            Self.posts.append((path, body))
             if Self.silent.contains(path) {
                 client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
                 return
             }
+            if code == 200, let did = Self.does?(path, body, data, request.url!) { code = did }
             if let more = Self.replies[path] { reply = more }
             if let why = Self.refuse[path] { (code, reply) = (409, ["error": why]) }
         } else {
             Self.asks += 1
-            if let got = Self.gets[path] { reply = got } else if code == 200 { code = 500 }
+            if let photo = Self.gets[path] as? (Data, String) { (reply, type) = (photo.0, ["Content-Type": photo.1]) }
+            else if let got = Self.gets[path] { reply = got } else if code == 200 { code = 500 }
         }
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: reply))
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: type)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: reply as? Data ?? (try! JSONSerialization.data(withJSONObject: reply)))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
