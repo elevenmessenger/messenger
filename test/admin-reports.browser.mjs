@@ -215,9 +215,14 @@ const cases = {
       ["Vera Holt", "Remove from the space", /^Remove Vera Holt from this space\?/, "Closed by Aoife. They were removed from the space.", "resolved removed_space"],
       ["Wim Stark", "Remove and ban", /^Remove and ban Wim Stark\?/, "Closed by Aoife. They were banned.", "resolved banned"],
     ]) {
-      const { page, about, report: id } = await filed(called, "again");
+      const who = await filed(called, "again"), { page, about, report: id } = who;
       await button(page, press).click();
-      await until("the question", () => focused(page), (t) => question.test(t));
+      await until("the question", () => focused(page), (t) => question.test(t) && !t.includes("payments"));
+      await button(page, "Cancel").click();
+      sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-${id}','Reeds',1); INSERT INTO user_tiers(tier_id,user_id,created_at,status,ext_sub) VALUES('lvl-${id}','${about.id}',1,'active','sub_${id}');`);
+      await who.load("#admin/reports/" + id);
+      await button(page, press).click();
+      await until("the question", () => focused(page), (t) => question.test(t) && t.includes("Their payments for access levels stop straight away."));
       await button(page, press).click();
       await until("closed", () => focused(page), (t) => t === line);
       assert.equal(outcome(id), action);

@@ -155,6 +155,8 @@ are called directly; don't reintroduce one-line wrappers.
 - 🤖 `internal/messenger/endsubs.go` — taking someone out of a paid level, or
   deleting one, ends what they pay at Stripe: queued with the removal, retried
   until it's gone. Every admin's `DELETE FROM user_tiers` goes with `queueSubs`.
+  Who is paying for a level is told to admins only (`levelpeople.go`), so the
+  question before removing somebody can say that it stops.
 - `internal/messenger/miniapps.go` — the mini-app server surface: scheduled "future messages"
   (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
   and per-thread encrypted state snapshots with optimistic versioning.

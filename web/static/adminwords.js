@@ -60,14 +60,19 @@ export function joinedLine(p, now = Date.now()) {
   return how ? `${how}, ${when}` : when[0].toUpperCase() + when.slice(1);
 }
 
+// paying: whether someone has a payment coming up for any of these levels. Only
+// an admin is told, and taking them out of the space ends it (endsubs.go).
+export const paying = (levels, id) => (levels || []).some((l) => (l.paying || []).includes(id));
+const PAYMENTS = " Their payments for access levels stop straight away. Nothing is refunded automatically.";
+
 // What a button on someone's page asks first: the question, what it means, and
 // the button that does it.
 export const ASK = {
   make: (who) => ({ title: `Make ${who} an admin?`, body: "They’ll be able to change everything here, remove people, and read new reports. They won’t be able to read earlier ones.", yes: MAKE }),
   undo: (who) => ({ title: `Remove ${who} as an admin?`, body: "They’ll stay in the space, but won’t be able to open Admin or read new reports.", yes: UNDO }),
   self: () => ({ title: "Stop being an admin?", body: "You’ll stay in the space. To be an admin again, you’d need another admin to make you one.", yes: SELF }),
-  remove: (who) => ({ body: `Remove ${who} from this space? Their messages will be deleted too. This can’t be undone.`, yes: REMOVE, danger: true }),
-  ban: (who) => ({ body: `Remove and ban ${who}? Their messages will be deleted too, and the key they use now won’t work on any invite. They could still come back as a new person, if someone invites them. This can’t be undone.`, yes: BAN, danger: true }),
+  remove: (who, pays) => ({ body: `Remove ${who} from this space? Their messages will be deleted too.${pays ? PAYMENTS : ""} This can’t be undone.`, yes: REMOVE, danger: true }),
+  ban: (who, pays) => ({ body: `Remove and ban ${who}? Their messages will be deleted too, and the key they use now won’t work on any invite. They could still come back as a new person, if someone invites them.${pays ? PAYMENTS : ""} This can’t be undone.`, yes: BAN, danger: true }),
   cancel: () => ({ body: "Cancel this invite? The link will stop working.", yes: CANCEL, no: "Keep it", danger: true }),
 };
 
