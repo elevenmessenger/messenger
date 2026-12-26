@@ -2,8 +2,9 @@ import LChatCore
 import SwiftUI
 
 // 🤖 One page of a space's Admin on the iPhone, pushed like any other screen.
-// The first page, People and each person are native (LChatCore AdminPages). The
-// topics that aren't yet show the panel the web draws for Admin's own thread.
+// The first page, People, Reports and what's in them are native (LChatCore
+// AdminPages). The topics that aren't yet show the panel the web draws for
+// Admin's own thread.
 struct AdminScreen: View {
     @ObservedObject var store: ThreadStore
     let place: AdminPlace
@@ -12,7 +13,7 @@ struct AdminScreen: View {
 
     var body: some View {
         switch place {
-        case .topic(let topic) where topic != .people:
+        case .topic(let topic) where !topic.isNative:
             panel.navigationTitle(topic.title).navigationBarTitleDisplayMode(.inline)
         default:
             AdminPages(model: .shared(for: store), place: place, open: { path.append(.admin($0)) },

@@ -52,15 +52,17 @@ sql(`UPDATE users SET role='admin', public_key='${you.publicKey}' WHERE id='${ao
 const grants = await Promise.all([[ben.id, ben.kp], [aoife.id, you]].map(async ([user_id, kp]) => ({ user_id, wrapped: await C.wrapThreadKey(key.b64, kp.publicKey) })));
 await post("/api/instance-key", { token: ben.token, grants });
 const chat = await C.generateKey();
-await post("/api/threads", {
+const { thread_id } = await post("/api/threads", {
   token: ben.token, kind: "group", name_blob: await C.encrypt(chat.key, { name: "Rehearsals" }),
-  members: [{ user_id: ben.id, wrapped: await C.wrapThreadKey(chat.b64, ben.kp.publicKey) }, { user_id: aoife.id, wrapped: await C.wrapThreadKey(chat.b64, you.publicKey) }],
+  members: [{ user_id: ben.id, wrapped: await C.wrapThreadKey(chat.b64, ben.kp.publicKey) }, { user_id: aoife.id, wrapped: await C.wrapThreadKey(chat.b64, you.publicKey) },
+    { user_id: finn.id, wrapped: await C.wrapThreadKey(chat.b64, finn.kp.publicKey) }],
 });
 
 for (const [from, category] of [[dara, "spam"], [chidi, "harassment"]]) {
-  const blob = await C.sealForPub(you.publicKey, { v: 1, category, text: "Third time this week.", reported: { uid: finn.id, name: "Finn" }, threadName: "Rehearsals" });
+  const blob = await C.sealForPub(you.publicKey, { v: 1, category, text: "Third time this week.", reported: { uid: finn.id, name: "Finn" }, threadName: "Rehearsals", evidence: [{ name: "Finn", text: "Cheap concert tickets, message me" }] });
   await post("/api/reports", { token: from.token, reported_id: finn.id, thread_id: "", blobs: [{ admin_id: aoife.id, blob }] });
 }
+sql(`UPDATE reports SET thread_id='${thread_id}'`); // only somebody in it could have said so
 const { id: link } = await post("/api/admin/join-links", { label: "Newsletter" }, ben.token);
 for (const name of ["Grace", "Hugo"]) {
   const kp = await C.generateUserKeypair();
