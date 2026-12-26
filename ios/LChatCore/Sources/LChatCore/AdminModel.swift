@@ -28,7 +28,7 @@ public final class AdminModel: ObservableObject {
 
     public let store: ThreadStore
     private let api: LChatAPI?
-    private var turn = 0
+    private(set) var turn = 0 // goes up with every reading
 
     init(store: ThreadStore, api: LChatAPI?) {
         self.store = store

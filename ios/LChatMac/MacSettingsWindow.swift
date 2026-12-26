@@ -17,6 +17,10 @@ final class MacSettingsRoute: ObservableObject {
     static let shared = MacSettingsRoute()
     @Published private(set) var pane = MacSettingsPane.general
     @Published var path: [AdminPlace] = []
+    /// SwiftUI keeps a closed Settings window's views, so its page is only drawn,
+    /// and only reads anything, while it's open.
+    @Published fileprivate(set) var isOpen = true
+    fileprivate(set) weak var window: NSWindow?
     /// The app's own way to open the window. A window we make ourselves
     /// (SpaceWindows) can't, so the main one leaves it here.
     var open: () -> Void = {}
@@ -50,8 +54,19 @@ private struct WindowShape: NSViewRepresentable {
 
     final class Anchor: NSView {
         private var mask: NSKeyValueObservation?
+        private var comings: [NSObjectProtocol] = []
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            comings.forEach(NotificationCenter.default.removeObserver)
+            comings = window.map { window in
+                MacSettingsRoute.shared.window = window
+                return [(NSWindow.didBecomeKeyNotification, true), (NSWindow.didChangeOcclusionStateNotification, true), (NSWindow.willCloseNotification, false)].map { name, on in
+                    NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { [weak window] _ in
+                        // In the Dock or hidden it's still open, and keeps its page.
+                        MainActor.assumeIsolated { if !on || window?.isVisible == true { MacSettingsRoute.shared.isOpen = on } }
+                    }
+                }
+            } ?? []
             mask = window?.observe(\.styleMask, options: .initial) { window, _ in
                 // Once whatever is changing it has finished.
                 DispatchQueue.main.async { [weak window] in window.map(Self.shape) }
@@ -73,7 +88,13 @@ struct MacSettingsWindow: View {
 
     static let spacesTitle = "Spaces you run"
 
-    private var mine: [SavedInstance] { app.instancesInRailOrder().filter { spaces.runs($0.id) } }
+    /// Only those in the rail: one that isn't has no store kept for it
+    /// (RootView's `retain(only:)`), and can't be opened here anyway.
+    private var railed: [SavedInstance] {
+        let rail = Set(app.chats.compactMap { $0.origin?.absoluteString })
+        return app.instancesInRailOrder().filter { rail.contains($0.origin) }
+    }
+    private var mine: [SavedInstance] { railed.filter { spaces.runs($0.id) } }
 
     var body: some View {
         NavigationSplitView {
@@ -94,26 +115,34 @@ struct MacSettingsWindow: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
             .toolbar(removing: .sidebarToggle)
         } detail: {
-            switch route.pane {
-            case .general: MacSettingsView().navigationTitle("General")
-            case .updates: UpdatesSettingsView(updater: updater).navigationTitle("Updates")
-            case .advanced: MacAdvancedSettingsView().navigationTitle("Advanced")
-            case .space(let id):
-                if let inst = app.instances.first(where: { $0.id == id }) {
-                    MacAdminSpace(instance: inst, store: app.spaceLives.live(for: inst).store).id(id)
-                } else {
-                    // Signed out of, or removed, while it was showing.
-                    Color.clear.onAppear { route.choose(.general) }
-                }
-            }
+            if route.isOpen { detail }
         }
         // One size for every page, and theirs to change: a grouped form scrolls.
         .frame(minWidth: 760, idealWidth: 860, minHeight: 480, idealHeight: 620)
         .background(WindowShape())
-        .task(id: Set(app.instances.map(\.id))) { await spaces.look(at: app.instances) }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await spaces.look(at: app.instances) }
+        .task(id: Set(route.isOpen ? railed.map(\.id) : [])) { look() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { if $0.object as? NSWindow === route.window { look() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in look() }
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch route.pane {
+        case .general: MacSettingsView().navigationTitle("General")
+        case .updates: UpdatesSettingsView(updater: updater).navigationTitle("Updates")
+        case .advanced: MacAdvancedSettingsView().navigationTitle("Advanced")
+        case .space(let id):
+            if let inst = railed.first(where: { $0.id == id }) {
+                MacAdminSpace(instance: inst, store: app.spaceLives.live(for: inst).store).id(id)
+            } else {
+                // Signed out of, or removed, while it was showing.
+                Color.clear.onAppear { route.choose(.general) }
+            }
         }
+    }
+
+    private func look() {
+        guard route.window?.isVisible == true else { return } // not closed, in the Dock or hidden
+        Task { await spaces.look(at: railed) }
     }
 
     private func icon(_ inst: SavedInstance) -> some View {

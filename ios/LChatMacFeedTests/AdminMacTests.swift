@@ -50,6 +50,30 @@ final class AdminMacTests: MacScreenTestCase {
         XCTFail("“\(text)” is still there", line: line)
     }
 
+    private func closedAsksNothing(_ inst: SavedInstance) async throws {
+        let spaces = AdminSpaces.shared, active = NSApplication.didBecomeActiveNotification
+        MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.people))
+        await see("Aoife")
+        let model = AdminModel.shared(for: app.spaceLives.live(for: inst).store)
+        window.close()
+        await pause(1)
+        XCTAssertFalse(window.isVisible)
+        spaces.asked = [:]
+        let reads = model.turn
+        for _ in 0..<3 { NotificationCenter.default.post(name: active, object: NSApp); await pause(0.4) }
+        XCTAssertEqual(spaces.asked, [:])
+        XCTAssertEqual(model.turn, reads, "the page it was open at read the space")
+
+        // Open again it's where it was, asks once, and not again so soon.
+        MacSettingsRoute.shared.open()
+        await see("Aoife")
+        await pause(0.5)
+        XCTAssertEqual(Set(spaces.asked.keys), [inst.id])
+        let first = spaces.asked
+        for _ in 0..<3 { NotificationCenter.default.post(name: active, object: NSApp); await pause(0.2) }
+        XCTAssertEqual(spaces.asked, first)
+    }
+
     func testAnAdminSeesToTheirSpace() async throws {
         // The app's own main window, and Settings before there's a space.
         for _ in 0..<50 where app == nil {
@@ -125,6 +149,9 @@ final class AdminMacTests: MacScreenTestCase {
         XCTAssertEqual(window.standardWindowButton(.zoomButton)?.isEnabled, true)
         XCTAssertEqual(window.toolbarStyle, .unified)
         picture("general-\(look)", whole: true)
+
+        // Closed, it asks nothing of any space, however often the app comes forward.
+        try await closedAsksNothing(inst)
 
         // The card the Mac shows for someone in a chat, with the same two buttons.
         let settings = window!

@@ -180,6 +180,13 @@ final class AdminModelTests: XCTestCase {
         await spaces.look(at: [choir])
         XCTAssertEqual(spaces.waiting, [choir.id: 3], "2 open reports and 1 person asking")
 
+        // A question wakes a space that's asleep, so not again so soon.
+        let first = try XCTUnwrap(spaces.asked[choir.id]), asks = AdminServer.asks
+        await spaces.look(at: [choir], now: first + AdminSpaces.every - 1)
+        XCTAssertEqual(AdminServer.asks, asks)
+        await spaces.look(at: [choir], now: first + AdminSpaces.every)
+        XCTAssertGreaterThan(AdminServer.asks, asks)
+
         AdminServer.reset()
         let next = AdminSpaces(defaults: defaults, session: session)
         XCTAssertTrue(next.runs(choir.id), "remembered")
@@ -187,10 +194,12 @@ final class AdminModelTests: XCTestCase {
         XCTAssertTrue(next.runs(choir.id), "a space that doesn't answer keeps its place")
         AdminServer.gets["/api/me"] = ["role": "admin"]
         next.note(choir.id, waiting: 2)
+        next.asked = [:]
         await next.look(at: [choir])
         XCTAssertEqual(next.waiting, [choir.id: 2], "no count is not none")
 
         AdminServer.gets["/api/me"] = ["role": "member"]
+        next.asked = [:]
         await next.look(at: [choir])
         XCTAssertFalse(next.runs(choir.id))
         XCTAssertFalse(AdminSpaces(defaults: defaults, session: session).runs(choir.id))
@@ -230,7 +239,8 @@ private final class AdminServer: URLProtocol {
     nonisolated(unsafe) static var status: [String: Int] = [:]
     nonisolated(unsafe) static var refuse: [String: String] = [:]
     nonisolated(unsafe) static var posts: [(path: String, body: [String: Any])] = []
-    static func reset() { (gets, status, refuse, posts) = ([:], [:], [:], []) }
+    nonisolated(unsafe) static var asks = 0
+    static func reset() { (gets, status, refuse, posts, asks) = ([:], [:], [:], [], 0) }
     static func sent(_ path: String) -> [String: Any]? { posts.last { $0.path == path }?.body }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -248,10 +258,9 @@ private final class AdminServer: URLProtocol {
             }
             Self.posts.append((path, (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]))
             if let why = Self.refuse[path] { (code, reply) = (409, ["error": why]) }
-        } else if let got = Self.gets[path] {
-            reply = got
-        } else if code == 200 {
-            code = 500
+        } else {
+            Self.asks += 1
+            if let got = Self.gets[path] { reply = got } else if code == 200 { code = 500 }
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: reply))

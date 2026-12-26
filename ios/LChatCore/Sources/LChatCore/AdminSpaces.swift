@@ -1,8 +1,9 @@
 import Foundation
 
 // 🤖 Which of this person's spaces they run, and how much is waiting in each:
-// what the Mac's Settings lists under "Spaces you run". Looked up when Settings
-// opens, and noted by any space that's open. Which ones is remembered, so the
+// what the Mac's Settings lists under "Spaces you run". Asked while Settings is on
+// screen, now and then, because a question wakes a space that's asleep; and noted
+// by any space that's open. Which ones is remembered, so the
 // list is there at once next time; a space that doesn't answer keeps its place.
 @MainActor
 public final class AdminSpaces: ObservableObject {
@@ -12,6 +13,9 @@ public final class AdminSpaces: ObservableObject {
     @Published public private(set) var waiting: [String: Int]
     private let defaults: UserDefaults, session: URLSession
     private static let kept = "admin_spaces"
+    static let every: TimeInterval = 5 * 60
+    /// When each was last asked, whether or not it answered.
+    var asked: [String: Date] = [:]
 
     init(defaults: UserDefaults = .standard, session: URLSession = LChatAPI.sharedSession) {
         (self.defaults, self.session) = (defaults, session)
@@ -31,8 +35,11 @@ public final class AdminSpaces: ObservableObject {
         if runs(id), waiting[id] != n { waiting[id] = n }
     }
 
-    /// Asks each space. A few at a time: one that's asleep takes a while.
-    public func look(at instances: [SavedInstance]) async {
+    /// Asks each space that hasn't been asked lately. A few at a time: one that's
+    /// asleep takes a while.
+    public func look(at all: [SavedInstance], now: Date = .now) async {
+        let instances = all.filter { now.timeIntervalSince(asked[$0.id] ?? .distantPast) >= Self.every }
+        for i in instances { asked[i.id] = now }
         await withTaskGroup(of: Void.self) { group in
             for (i, instance) in instances.enumerated() {
                 if i >= 4 { await group.next() }

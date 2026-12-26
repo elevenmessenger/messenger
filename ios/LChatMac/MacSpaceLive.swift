@@ -54,6 +54,9 @@ final class MacSpaceLive {
         return nil
     }
 
+    /// 🤖 For tests: whether anything keeps it current.
+    var hasSocket: Bool { liveSocket != nil }
+
     func stop() {
         liveSocket?.stop()
         liveSocket = nil
