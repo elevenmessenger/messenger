@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"lchat/internal/client"
 	"lchat/internal/e2ee"
 )
 
@@ -56,7 +56,7 @@ func (a *Announcer) Tick() error {
 	if a.client == nil {
 		// Marked like all sidecar-to-instance traffic (sidecarmark.go), so a
 		// recipe's announce poller can't hold a hibernating instance awake.
-		a.client = &http.Client{Timeout: 30 * time.Second, Transport: markTransport{}}
+		a.client = client.WithToken(&http.Client{Timeout: 30 * time.Second, Transport: markTransport{}}, a.Base, a.Session.Token)
 	}
 	a.declareKind()
 
@@ -166,7 +166,7 @@ func (a *Announcer) post(threadID, wrapped, text string) error {
 		return err
 	}
 	body, _ := json.Marshal(map[string]string{"thread_id": threadID, "blob": blob})
-	resp, err := a.client.Post(a.Base+"/api/messages?token="+url.QueryEscape(a.Session.Token),
+	resp, err := a.client.Post(a.Base+"/api/messages?"+client.TokenHere,
 		"application/json", strings.NewReader(string(body)))
 	if err != nil {
 		return err
@@ -195,7 +195,7 @@ func (a *Announcer) declareKind() {
 }
 
 func (a *Announcer) get(path string, out any) error {
-	resp, err := a.client.Get(a.Base + path + "?token=" + url.QueryEscape(a.Session.Token))
+	resp, err := a.client.Get(a.Base + path + "?" + client.TokenHere)
 	if err != nil {
 		return err
 	}

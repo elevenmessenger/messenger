@@ -202,11 +202,12 @@ export function logPage({ bridge }) {
     repaint(list, entries && entries.length > 0 && rows(entries.map((e) => row({ key: String(e.id), title: R.deedLine(e), sub: R.timeOf(e.ts) }))));
   };
   // read gets the latest, or the ones before the last it has. New ones go above
-  // what's already here, so someone reading further down keeps their place.
+  // what's already here, so someone reading further down keeps their place, and
+  // the older ones they've asked for still come.
   async function read(back) {
-    const mine = ++turn, button = back ? older : again;
-    const got = await bridge.audit(back ? entries.at(-1).id : 0);
-    if (mine !== turn || !on) return;
+    const mine = back ? 0 : ++turn, button = back ? older : again, last = back && entries.at(-1).id;
+    const got = await bridge.audit(last || 0);
+    if (!on || (back ? entries.at(-1).id !== last : mine !== turn)) return;
     if (!got) return paint(!entries || !!back);
     const pressed = document.activeElement === button;
     if (back) {

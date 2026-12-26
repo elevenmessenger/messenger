@@ -95,7 +95,7 @@ type Thread struct {
 
 func (c *Client) init() {
 	if c.hc == nil {
-		c.hc = &http.Client{Timeout: 30 * time.Second}
+		c.hc = WithToken(&http.Client{Timeout: 30 * time.Second}, c.Base, c.Session.Token)
 	}
 	c.mu.Lock()
 	if c.keys == nil {
@@ -131,7 +131,9 @@ func (c *Client) Run(ctx context.Context) error {
 
 func (c *Client) connectOnce(ctx context.Context) error {
 	wsBase := strings.Replace(c.Base, "http", "ws", 1)
-	conn, _, err := websocket.Dial(ctx, wsBase+"/ws?token="+url.QueryEscape(c.Session.Token), nil)
+	conn, _, err := websocket.Dial(ctx, wsBase+"/ws?"+TokenHere, &websocket.DialOptions{
+		HTTPClient: WithToken(&http.Client{}, c.Base, c.Session.Token),
+	})
 	if err != nil {
 		return err
 	}
@@ -577,7 +579,7 @@ func (c *Client) Send(threadID, text string) error {
 	var stored struct {
 		ID int64 `json:"id"`
 	}
-	if err := c.postJSON("/api/messages?token="+url.QueryEscape(c.Session.Token), body, &stored); err != nil {
+	if err := c.postJSON("/api/messages?"+TokenHere, body, &stored); err != nil {
 		return err
 	}
 	// Remember what this process sent, so its own echo is distinguishable from
@@ -676,7 +678,7 @@ func (c *Client) get(path string, out any) error {
 	if strings.Contains(path, "?") {
 		sep = "&"
 	}
-	resp, err := c.hc.Get(c.Base + path + sep + "token=" + url.QueryEscape(c.Session.Token))
+	resp, err := c.hc.Get(c.Base + path + sep + TokenHere)
 	if err != nil {
 		return err
 	}

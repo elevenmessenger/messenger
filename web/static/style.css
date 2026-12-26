@@ -2906,6 +2906,12 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
 .sheet-acts button { width: 100%; min-height: 46px; }
 .sheet-acts .linkish { text-decoration: underline; color: var(--muted); }
 button.danger-fill { background: var(--danger); color: light-dark(#fff, #1a0503); }
+/* Removing someone from the space (removeperson.js): what it does, then what it means. */
+.removeperson { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.removeperson button { min-height: 46px; border-radius: 18px; white-space: normal; }
+.removeperson small { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--muted); text-wrap: balance; }
+#removeask { margin: 0 0 14px; color: var(--ink); line-height: 1.45; overflow-wrap: anywhere; }
+.sheet-error:empty { margin: 0; }
 /* An inline failure reason in a sheet (#786) — occupies layout space above
    the buttons, never a floating toast. Colour is not the only signal: the
    role=alert announcement + the wording carry it. */

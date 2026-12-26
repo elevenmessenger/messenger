@@ -431,7 +431,7 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	// comes back from createCharterThread only on the create path; on updates
 	// (and any refetch) read it via the threads endpoint to stay off r.keys.
 	if key, err := r.wrappedKeyFor(charter.Thread); err == nil {
-		r.postTaskResult(charter.Thread, key, charter.Title, &charter.Task, sample.text, sample.card)
+		r.postTaskResult(charter.Thread, key, charter.Title, &charter.Task, sample.text, sample.card, 0)
 	} else {
 		r.logf("bot build %q: first-edition post: %v", req.Name, err)
 	}

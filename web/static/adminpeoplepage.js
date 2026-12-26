@@ -64,7 +64,7 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
   };
   const remove = (p, ban) => async () => {
     const r = await bridge.removePerson(p.id, ban);
-    if (r !== "ok") return failed(r, "Couldn't remove them. Try again.");
+    if (r !== "ok") return failed(r, ban ? W.BAN_FAILED : W.REMOVE_FAILED);
     drop();
     await reload();
     leave();
@@ -115,7 +115,7 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
       showInviteLink(minted.link, "Invite", qrCanvas);
     }) }),
     row({ key: "cancel", title: W.CANCEL, danger: true, onclick: () => ask("cancel", W.ASK.cancel(), async () => {
-      if (!(await bridge.cancelInvite(p.id))) return "Couldn't remove them. Try again.";
+      if (!(await bridge.cancelInvite(p.id))) return W.CANCEL_FAILED;
       drop();
       await reload();
       leave();
@@ -126,7 +126,7 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
   const paint = () => {
     const p = find();
     if (!p || asking()) return; // never over a question that's being answered
-    const sub = p.joined ? W.cameBy(p) : W.notJoined(p.created_at);
+    const sub = p.joined ? W.cameBy(p) : W.waitingLine(p);
     who.replaceChildren(avatarFace(face(bridge, p), true), h("p", null, sub));
     repaint(acts, p.joined ? joined(p) : invited(p));
   };

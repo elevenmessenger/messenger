@@ -348,7 +348,7 @@ const cases = {
     await until("out", lit, (l) => !l);
   },
   "what admins have done": async () => {
-    const { page, id, about, load } = await filed("Cleo Vance", "again");
+    const who = await filed("Cleo Vance", "again"), { page, id, about, load } = who;
     await page.locator(".adminpage-up").click();
     await row(page, "What admins have done").click();
     await at(page, "What admins have done");
@@ -362,6 +362,13 @@ const cases = {
     // A page of them, and any the other cases have just added.
     const first = await page.locator(".adminpage-main .adminrow:visible").count();
     assert.ok(first >= 100 && first < 120, String(first));
+    // Something else happens while they're on their way.
+    let sent = false;
+    await page.route(/api\/admin\/audit\?before=/, async (r) => {
+      const answer = await r.fetch().catch(() => null);
+      if (!sent) { sent = true; await report(who, "meanwhile"); await sleep(1500); }
+      await (answer ? r.fulfill({ response: answer }) : r.abort()).catch(() => {});
+    });
     await button(page, "Show older").focus();
     await page.keyboard.press("Enter");
     await until("more", () => page.locator(".adminpage-main .adminrow:visible").count(), (n) => n > 130);

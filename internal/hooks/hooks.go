@@ -177,7 +177,7 @@ func (s *Sidecar) PollOnce() error {
 		c = s.post
 	}
 	s.mu.RUnlock()
-	resp, err := c.Get(s.base + "/api/hooks/defs?token=" + url.QueryEscape(s.sess.Token))
+	resp, err := client.WithToken(c, s.base, s.sess.Token).Get(s.base + "/api/hooks/defs?" + client.TokenHere)
 	if err != nil {
 		return err
 	}
@@ -371,7 +371,7 @@ func (s *Sidecar) deliver(rt *route, event map[string]any) error {
 		return err
 	}
 	raw, _ := json.Marshal(map[string]string{"thread_id": rt.def.ThreadID, "blob": blob})
-	resp, err := s.post.Post(s.base+"/api/messages?token="+url.QueryEscape(rt.def.Token), "application/json", strings.NewReader(string(raw)))
+	resp, err := client.WithToken(s.post, s.base, rt.def.Token).Post(s.base+"/api/messages?"+client.TokenHere, "application/json", strings.NewReader(string(raw)))
 	if err != nil {
 		return err
 	}
@@ -394,7 +394,7 @@ func (s *Sidecar) threadKey(rt *route) ([]byte, error) {
 	}
 	// Unmarked like deliver: this fetch happens mid-delivery, so it too must
 	// be able to wake a sleeping instance.
-	resp, err := s.post.Get(s.base + "/api/threads?token=" + url.QueryEscape(rt.def.Token))
+	resp, err := client.WithToken(s.post, s.base, rt.def.Token).Get(s.base + "/api/threads?" + client.TokenHere)
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,7 @@ export const styles = `
 .adminpage .adminrow { display: flex; align-items: center; gap: 12px; width: 100%; box-sizing: border-box; min-height: 52px; padding: 9px 16px; border-radius: 0; background: none; color: var(--ink); font-size: 15px; font-weight: 400; line-height: 1.3; text-align: left; text-decoration: none; white-space: normal; }
 .adminpage :is(a, button).adminrow:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
 .adminpage .adminrow:focus-visible { outline-offset: -3px; }
-.adminpage button.adminrow { font-weight: 600; }
+.adminpage button.adminrow:not(.goes) { font-weight: 600; }
 .adminpage button.adminrow.danger { border: 0; color: var(--danger); }
 .adminrow > .adminrow-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .adminrow small { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--muted); }
@@ -41,10 +41,11 @@ export const chevron = () => {
 };
 
 // row is one line of a list: a link when it has somewhere to go, a button when
-// it does something. key names it, so repaint can find it again.
-export function row({ key, href, onclick, face, title, sub, end, tag, danger }) {
-  const inside = [face && avatarFace(face), h("span", { class: "adminrow-text" }, title, sub && h("small", null, sub)), tag && h("span", { class: "adminrow-tag" }, tag), end && h("span", { class: "adminrow-end" }, end), href && chevron()];
-  const attrs = { class: "adminrow" + (danger ? " danger" : ""), "data-key": key || href };
+// it does something; goes is for a button that leaves for another page, and
+// looks like the links do. key names it, so repaint can find it again.
+export function row({ key, href, onclick, face, title, sub, end, tag, danger, goes }) {
+  const inside = [face && avatarFace(face), h("span", { class: "adminrow-text" }, title, sub && h("small", null, sub)), tag && h("span", { class: "adminrow-tag" }, tag), end && h("span", { class: "adminrow-end" }, end), (href || goes) && chevron()];
+  const attrs = { class: "adminrow" + (danger ? " danger" : "") + (goes ? " goes" : ""), "data-key": key || href };
   return h("li", null, href ? h("a", { ...attrs, href }, inside) : onclick ? h("button", { ...attrs, type: "button", onclick }, inside) : h("div", attrs, inside));
 }
 // pick is a line with a list to choose from: [value, its words, can't be chosen].
@@ -101,7 +102,7 @@ function over() {
   for (const [box, { was, children }] of all) if (box.firstChild === was) repaint(box, ...children);
 }
 addEventListener("pointerdown", (e) => e.button === 0 && press(), true);
-addEventListener("keydown", (e) => e.key === " " && !e.repeat && e.target.closest("button") && press(), true);
+addEventListener("keydown", (e) => e.key === " " && !e.repeat && e.target.closest("button, [role=switch]") && press(), true);
 for (const type of ["pointerup", "pointercancel", "keyup"]) addEventListener(type, release, true);
 // What the click itself does is drawn at once, and the rest after it.
 addEventListener("click", () => {

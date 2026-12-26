@@ -60,37 +60,59 @@ func DeriveParts(tB64 string) (id, claimSecret, claimHash string, err error) {
 // instance however it's listening (unix socket on the box, TCP locally); baseURL
 // is what the printed link should start with (https://<host> in production).
 func Mint(client *http.Client, apiBase, linkBase, adminToken string) (string, error) {
-	// 16 random bytes, like the browser's randomSecret().
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	t := base64.RawURLEncoding.EncodeToString(raw[:])
-	id, _, claimHash, err := DeriveParts(t)
+	t, id, claimHash, err := newSecret()
 	if err != nil {
 		return "", err
 	}
 	// An UNCLAIMED admin-granting link must not live forever — a stale one in
 	// terminal scrollback or provisioning logs would mint an admin months later.
 	// Seven days covers any realistic bootstrap; `lchat setup-invite` re-mints.
+	if err := register(client, apiBase, adminToken, id, claimHash, 7*24*time.Hour); err != nil {
+		return "", err
+	}
+	return linkBase + "/join/setup#" + t, nil
+}
+
+// newSecret makes a link's secret T and the two things the server is told
+// about it. T is 16 random bytes, like the browser's randomSecret().
+func newSecret() (t, id, claimHash string, err error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", "", "", err
+	}
+	t = base64.RawURLEncoding.EncodeToString(raw[:])
+	id, _, claimHash, err = DeriveParts(t)
+	return t, id, claimHash, err
+}
+
+// register tells the space about an invite that makes whoever claims it an admin.
+func register(client *http.Client, apiBase, adminToken, id, claimHash string, life time.Duration) error {
 	body, _ := json.Marshal(map[string]any{
 		"id": id, "claim_hash": claimHash, "grants_admin": true,
-		"expires": time.Now().Add(7 * 24 * time.Hour).Unix(),
+		"expires": time.Now().Add(life).Unix(),
 	})
-	req, err := http.NewRequest("POST", apiBase+"/api/admin/key-invites", bytes.NewReader(body))
+	return call(client, "POST", apiBase+"/api/admin/key-invites", adminToken, body, nil)
+}
+
+// call makes one admin API request and reads the answer into out, if given.
+func call(client *http.Client, method, url, adminToken string, body []byte, out any) error {
+	req, err := http.NewRequest(method, url, bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("mint setup invite: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		return fmt.Errorf("%s: HTTP %d: %s", method, resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	return linkBase + "/join/setup#" + t, nil
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }
