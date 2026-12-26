@@ -4,6 +4,33 @@
   "source": "web/static/apps/chat.js",
   "vectors": [
     {
+      "name": "bot_answer",
+      "description": "A bot's answer carries the id of the message it answers, so that after a restart it can tell what it has answered already (internal/bot/catchup.go). Clients ignore it.",
+      "decrypted_payload": {
+        "name": "Eleven",
+        "text": "It's on Tuesday.",
+        "ts": 1700000000000,
+        "answers": 12344
+      },
+      "server_message": {
+        "id": 12345,
+        "created_at": 1700000000,
+        "blob": "encrypted(decrypted_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.msg",
+        "name": "Eleven",
+        "text": "It's on Tuesday.",
+        "ts": 1700000000000,
+        "attachments": []
+      },
+      "expected_native_fields": {
+        "name": "Eleven",
+        "text": "It's on Tuesday.",
+        "isRenderableChat": true
+      }
+    },
+    {
       "name": "plain_text_message",
       "description": "A simple text message with no attachments or reply.",
       "decrypted_payload": {

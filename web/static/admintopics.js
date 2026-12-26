@@ -1,8 +1,8 @@
 // 🤖 admintopics.js: what Admin's page is made of, and how its address names
 // it. Pure, so it's tested (test/admintopics.test.mjs).
 
-// In the order they're listed. Access levels and Apps and bots are still
-// adminpanel.js's sections, which say which topic each belongs to. The rest are
+// In the order they're listed. Access levels is still
+// adminpanel.js's section, which says which topic it belongs to. The rest are
 // pages of their own (adminpage.js). Overview is what #admin itself shows: on a phone
 // that's the list of topics, with what needs you above it.
 export const TOPICS = [
@@ -23,10 +23,10 @@ export const LOAD = "This page couldn’t be loaded. Check your connection and t
 export const LOG = "log";
 
 // placeIn reads the address: null when it isn't Admin's, and otherwise a topic
-// and, for #admin/people/<id> and the like, whose page, or which link, report or
-// repair. A topic we don't know, from a newer or older version, is Overview.
+// and, for #admin/people/<id> and the like, whose page, or which link, report,
+// repair, bot or app. A topic we don't know, from a newer or older version, is Overview.
 export function placeIn(hash) {
-  const m = /^#admin(?:\/(?:(people|invites|reports|server)\/([\w-]+)|([^/]*)))?$/.exec(hash || "");
+  const m = /^#admin(?:\/(?:(people|invites|reports|server|apps)\/([\w-]+)|([^/]*)))?$/.exec(hash || "");
   if (!m) return null;
   if (m[1]) return { topic: m[1], id: m[2] };
   return { topic: TOPICS.some((t) => t.id === m[3]) ? m[3] : "", id: "" };

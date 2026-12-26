@@ -72,9 +72,13 @@ creates the space — an app-held credential calling `carlos sidecars create`.
 
 🤖 Carloku stops a sidecar after an hour and starts it again, whatever it's
 doing, unless the app says otherwise (`-max-run`; `-no-hibernate` is about being
-idle and doesn't change it). Eleven's bots get a day (`BOTS_MAX_RUN` in
+idle and doesn't change it). We ask for a day (`BOTS_MAX_RUN` in
 `deploy/ops-carloku.sh`), so one that has got stuck is still freed.
-`./deploy/ops carloku bots-limit` gives that to a bots app made before this.
+`./deploy/ops carloku bots-limit` asks for it on a bots app made before this.
+**Asking hasn't worked yet.** It was set on 25 December 2026 at 22:41 UTC, and on
+26 December the bots were still stopped every hour. We don't know why: the
+setting may only reach a sidecar when it's created. Until the logs show
+otherwise, expect a bot to be stopped every hour.
 
 **Still open in Phase 1:** where webhooks go. `lchat hooks run` serves
 `in.<host>`, two labels under the zone, which CARLOS's one-label host rule

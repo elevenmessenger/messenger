@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { TOPICS, placeIn } from "../web/static/admintopics.js";
 
 test("placeIn: null when it isn't Admin's address, or else a topic, and whose page or which report", () => {
-  for (const other of ["", "#", null, "#administrator", "#thread=admin", "#admin=reports", "#admin/levels/3", "#admin/reports/", "#admin/reports/a/b", "#admin/people/", "#admin/people/a/b", "#admin/people/a%20b", "#l=admin/reports"])
+  for (const other of ["", "#", null, "#administrator", "#thread=admin", "#admin=reports", "#admin/levels/3", "#admin/reports/", "#admin/apps/", "#admin/apps/app-a/b", "#admin/reports/a/b", "#admin/people/", "#admin/people/a/b", "#admin/people/a%20b", "#l=admin/reports"])
     assert.equal(placeIn(other), null, String(other));
   const on = (topic, id = "") => ({ topic, id });
   assert.deepEqual(placeIn("#admin"), on(""));
@@ -17,6 +17,7 @@ test("placeIn: null when it isn't Admin's address, or else a topic, and whose pa
   assert.deepEqual(placeIn("#admin/invites/asking"), on("invites", "asking"));
   assert.deepEqual(placeIn("#admin/reports/log"), on("reports", "log"));
   assert.deepEqual(placeIn("#admin/server/repair"), on("server", "repair"));
+  assert.deepEqual(placeIn("#admin/apps/bot-u_1-aB"), on("apps", "bot-u_1-aB"));
   assert.deepEqual(placeIn("#admin/later"), on(""), "a topic this version hasn't got opens Overview");
 });
 

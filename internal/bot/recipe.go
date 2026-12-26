@@ -231,7 +231,7 @@ func (r *Recipe) handler(botName string, aiEnabled bool) func(*ThreadCtx, Incomi
 type Engine struct {
 	Base        string
 	Session     *Session
-	SessionPath string // for the announce state file (StatePathFor)
+	SessionPath string // what the bot keeps goes beside it (StatePathFor, Runtime.SeenPath)
 	Recipe      *Recipe
 	// AIKey is the model provider's key (empty = deterministic-only: model rules
 	// fall through, the bot badges BOT, and nothing ever leaves the box).
@@ -266,6 +266,8 @@ func (e *Engine) Run(ctx context.Context) error {
 		Handler:  e.Recipe.handler(e.Session.Name, aiKey != ""),
 		AIKey:    aiKey,
 		Charters: e.Charters,
+		SeenPath: e.SessionPath,
+		Watches:  e.Recipe.Watches(),
 		Ready:    e.Ready,
 		Logf:     e.Logf,
 	}

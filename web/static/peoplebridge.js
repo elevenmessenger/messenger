@@ -6,13 +6,14 @@
 // The chats' member list only has people you share a chat with. An admin looks
 // after everyone, so this reads the whole list. The names in it are sealed
 // under the space's key, and opened only here.
-import { decrypt, openSealed } from "/static/crypto.js";
+import { decrypt, encrypt, openSealed } from "/static/crypto.js";
 import { avatarFor } from "/static/avatars.js";
-import { existingDM, openOrCreateDM } from "/static/lazysurfaces.js"; // fetched on first use
+import { createThread, existingDM, openOrCreateDM } from "/static/lazysurfaces.js"; // fetched on first use
 import { rosterLabel } from "/static/rosterui.js";
-import { session, roster, myUserId, nicknames, instanceKey, tiers, threads, threadName } from "/static/shellstate.js";
+import { session, roster, myUserId, nicknames, instanceKey, tiers, threads, threadKeys, threadName } from "/static/shellstate.js";
 import { verbs } from "/static/shellverbs.js";
 import { displayNameFor } from "/static/ui.js";
+import { createWarnOnce } from "/static/warnonce.js";
 
 // Admin writes authenticate with the member's own device token: the server
 // accepts it because their user holds the admin role.
@@ -100,6 +101,36 @@ const removePerson = (id, ban) => post(id, ban ? "ban" : "remove", { member: tru
 export const removeFromSpace = async (id) => (await removePerson(id, false)) === "ok";
 export const banFromSpace = async (id) => (await removePerson(id, true)) === "ok";
 
+const send = (path, body) => fetch(path, { method: "POST", headers: adminAuth(), body: JSON.stringify(body) });
+
+// A warning's words travel as an ordinary E2EE DM from THIS admin with a `warn`
+// flag inside the ciphertext. The server records only that the rung was used
+// (the audit entry), never what was said. It's posted, not put on the
+// websocket, because a post is answered: the page has to know whether it went.
+const warnings = createWarnOnce({
+  storage: { getItem: (k) => sessionStorage.getItem(k), setItem: (k, v) => sessionStorage.setItem(k, v) },
+  seal: async (uid, text) => {
+    meet(uid);
+    const dm = existingDM(uid), thread = dm ? dm.id : await createThread([uid], { group: false });
+    if (!threadKeys[thread]) await verbs.loadThreads();
+    const key = threadKeys[thread];
+    return key ? { thread, blob: await encrypt(key, { name: session.name || "", uid: myUserId, ts: Date.now(), text, warn: true }) } : null;
+  },
+  send: async ({ thread, blob }) => {
+    const r = await send("/api/messages?token=" + encodeURIComponent(session.token), { thread_id: thread, blob }).catch(() => null);
+    return r?.ok ? "sent" : r && r.status < 500 ? "refused" : "unknown";
+  },
+  there: async ({ thread, blob }) => {
+    try {
+      const r = await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(thread)}&limit=200`);
+      return r.ok ? (await r.json()).messages.some((m) => m.blob === blob) : null;
+    } catch {
+      return null;
+    }
+  },
+  record: async (uid, report) => (await send("/api/admin/warn", { user_id: uid, report_id: report })).ok,
+});
+
 export const peopleBridge = {
   people,
   nameOf,
@@ -157,6 +188,21 @@ export const peopleBridge = {
       return reports;
     } catch {
       return null;
+    }
+  },
+  // True once the warning has gone and been written down (warnonce.js).
+  warnUser: warnings.warn,
+  // What it was closed as, or false. One whose warning has gone isn't closed as
+  // "nothing needed", whichever button did it.
+  resolveReport: async (id, action) => {
+    const as = action === "dismissed" && warnings.sent(id) ? "warned" : action;
+    try {
+      if (as === "warned") await warnings.finish(id);
+      const r = await send(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, { action: as });
+      if (r.ok) warnings.closed(id);
+      return r.ok && as;
+    } catch {
+      return false;
     }
   },
   audit: async (before) => {
