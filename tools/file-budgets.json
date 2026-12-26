@@ -18,7 +18,7 @@
     "ios/LChatCore/Sources/LChatCore/ChatFeedModel.swift": 2886,
     "ios/LChatCore/Sources/LChatCore/LChatAPI.swift": 1064,
     "ios/LChatCore/Sources/LChatCore/MessageBubble.swift": 1486,
-    "ios/LChatCore/Sources/LChatCore/ThreadStore.swift": 2208,
+    "ios/LChatCore/Sources/LChatCore/ThreadStore.swift": 2198,
     "ios/LChatMac/FeedTableView.swift": 1183,
     "ios/LChatMac/MacHomeSignIn.swift": 1337,
     "ios/LChatMac/NativeChatView.swift": 2375,

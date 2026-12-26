@@ -16,6 +16,7 @@
 // surface (the failure banner, /integrity) is the UI layer. `onAlert` fires
 // once per genuinely-new alert so a persistent condition doesn't re-nag.
 
+import CryptoKit
 import Foundation
 
 /// Where the monitor persists its state. UserDefaults-backed in the app, an
@@ -150,6 +151,54 @@ public final class IntegrityMonitor: ObservableObject {
         save()
     }
 
+    /// 🤖 How somebody's published key did against their invite (ThreadStore's
+    /// verifyInviteBindings). The warning is for that person AND that key, so
+    /// dismissing it doesn't cover another key put in its place later.
+    ///
+    /// Warnings used to be for the person alone. One from then, dismissed or
+    /// not, is taken to be about the key published now, whether or not the key
+    /// passes: otherwise the dismissal would cover whichever key failed next.
+    /// Mirrors integrity.js keyChecked.
+    public func keyChecked(uid: String, publicKey: String, ok: Bool) {
+        let kind = "key-substitution"
+        let id = Self.keyID(uid, publicKey), person = Self.personID(uid)
+        let before = "\(kind):\(person)", after = "\(kind):\(id)"
+        if state.acked.contains(before) || state.alerts.contains(where: { $0.key == before }) {
+            state.acked = Self.lastOfEach(state.acked.map { $0 == before ? after : $0 })
+            let had = state.alerts.contains { $0.key == after }
+            state.alerts = state.alerts.compactMap { a in
+                guard a.key == before else { return a }
+                var a = a
+                a.id = id
+                return had ? nil : a
+            }
+            save()
+        }
+        if !ok { recordAlert(kind: kind, key: id) }
+    }
+
+    /// Checks an invited person's published key against the links they were sent.
+    func inviteeChecked(uid: String, publicKey: String, bindKeys: String, mac: String?) {
+        guard !publicKey.isEmpty else { return } // not keyed yet
+        // No MAC (pre-KT) can't be checked, which isn't a failure. It's still the
+        // key an older dismissal is about.
+        let ok = (mac ?? "").isEmpty || InviteCrypto.verifyBindMac(anyOf: bindKeys, pubB64: publicKey, macB64: mac ?? "")
+        keyChecked(uid: uid, publicKey: publicKey, ok: ok)
+    }
+
+    /// An alert's id is a number: the start of a hash of the person and the key.
+    static func keyID(_ uid: String, _ publicKey: String) -> Int64 {
+        SHA256.hash(data: Data("\(uid) \(publicKey)".utf8)).prefix(8)
+            .reduce(Int64(0)) { $0 << 8 | Int64($1) }
+    }
+
+    /// The id from when a warning was for the person alone.
+    static func personID(_ uid: String) -> Int64 {
+        var h: UInt64 = 1469598103934665603
+        for b in uid.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+        return Int64(bitPattern: h)
+    }
+
     // MARK: inclusion-proof sampling
 
     /// sampleAndVerify proves a handful of messages the client HOLDS are
@@ -258,8 +307,10 @@ public final class IntegrityMonitor: ObservableObject {
 
     /// Dismiss every current alert from the banner. A later, DIFFERENT alert
     /// (new kind or seq) re-raises; the record itself is kept for /integrity.
+    /// 🤖 The newest dismissals are kept, and what's dismissed now goes last, so
+    /// it can't be what's dropped.
     public func acknowledge() {
-        state.acked = Array(Set(state.acked + state.alerts.map { $0.key })).suffix(Self.alertsKeep * 2).map { $0 }
+        state.acked = Self.lastOfEach(state.acked + state.alerts.map { $0.key }).suffix(Self.alertsKeep * 2)
         save()
     }
 
@@ -344,6 +395,12 @@ public final class IntegrityMonitor: ObservableObject {
     }
 
     // MARK: internals
+
+    /// Each key once, where it last appears, in order.
+    private static func lastOfEach(_ keys: [String]) -> [String] {
+        var seen = Set<String>()
+        return Array(keys.reversed().filter { seen.insert($0).inserted }.reversed())
+    }
 
     private func addAlert(_ a: CkptAlert) {
         guard !state.alerts.contains(where: { $0.kind == a.kind && $0.seqTo == a.seqTo && $0.id == a.id }) else { return }

@@ -1779,20 +1779,10 @@ public final class ThreadStore: ObservableObject {
         for (uid, bindKey) in m {
             guard let e = roster.first(where: { $0.user_id == uid }) else { continue } // gone → drop
             next[uid] = bindKey // keep + re-check every load
-            if e.public_key.isEmpty { continue } // not keyed yet
-            guard let mac = e.bind_mac, !mac.isEmpty else { continue } // pre-KT: unverifiable, not a failure
-            if !InviteCrypto.verifyBindMac(anyOf: bindKey, pubB64: e.public_key, macB64: mac) {
-                monitor.recordAlert(kind: "key-substitution", key: uidToAlertKey(uid))
-            }
+            monitor.inviteeChecked(uid: uid, publicKey: e.public_key, bindKeys: bindKey, mac: e.bind_mac)
         }
         if next.count != m.count { UserDefaults.standard.set(next, forKey: inviteBindsKey) }
         m = next
-    }
-    // The alert dedup discriminator is an Int64; hash the uid stably into one.
-    private func uidToAlertKey(_ uid: String) -> Int64 {
-        var h: UInt64 = 1469598103934665603
-        for b in uid.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
-        return Int64(bitPattern: h)
     }
 
     /// How a screen-name change landed: published to everyone, queued for the
