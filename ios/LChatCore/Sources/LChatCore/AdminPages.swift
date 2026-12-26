@@ -1,13 +1,17 @@
 import SwiftUI
 
 // 🤖 Admin's own pages, drawn natively: the first page (what needs you, then the
-// topics), everyone in the space, and one person's page. Shared by the iPhone
+// topics), everyone in the space and one person's page, the reports and what
+// admins have done. Shared by the iPhone
 // and the Mac; each supplies its avatars and how a page is opened. The web's
 // are adminoverview.js and adminpeoplepage.js.
 public enum AdminPlace: Hashable {
     case home
     case topic(AdminTopic)
     case person(String)
+    case report(String)
+    /// What admins have done.
+    case log
 }
 
 public struct AdminPages<Face: View>: View {
@@ -56,6 +60,9 @@ public struct AdminPages<Face: View>: View {
         case .home: AdminHome(model: model, open: open)
         case .topic(.people): AdminPeopleList(model: model, open: open, face: face)
         case .person(let id): AdminPersonPage(model: model, id: id, open: open, openChat: openChat, leave: leave, face: face).id(id)
+        case .topic(.reports): AdminReportList(model: model, open: open, face: face)
+        case .report(let id): AdminReportPage(model: model, id: id, open: open, leave: leave, face: face).id(id)
+        case .log: AdminLogPage(model: model)
         case .topic: EmptyView() // still the web's panel, which the app draws
         }
     }
@@ -65,6 +72,8 @@ public struct AdminPages<Face: View>: View {
         case .home: home
         case .topic(let t): t.title
         case .person(let id): model.person(id).map { $0.name.isEmpty ? AdminWords.pending : $0.name } ?? ""
+        case .report(let id): model.report(id).map(model.title) ?? ""
+        case .log: AdminReportWords.log
         }
     }
 

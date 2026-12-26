@@ -1,5 +1,6 @@
 // 🤖 The iPhone and Mac Admin say what the web's does. Every piece of text in
-// AdminWords.swift, between its BEGIN and END, has to be in the web's words too.
+// AdminWords.swift and AdminReportWords.swift, between BEGIN and END, has to be in
+// the web's words too.
 // The parts that change (a name, a number) are cut out on both sides first.
 //   node --test test/adminwords-native.test.mjs
 import { test } from "node:test";
@@ -7,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
-const web = ["adminwords", "admintopics", "adminpage", "adminpeoplepage", "adminask", "peoplebridge", "adminway"].map((f) => read(`web/static/${f}.js`)).join("\n");
+const web = ["adminwords", "admintopics", "adminpage", "adminpeoplepage", "adminask", "peoplebridge", "adminway", "adminreportwords", "adminreportspage"].map((f) => read(`web/static/${f}.js`)).join("\n");
 
 // The fixed parts of each "…" in Swift, without the comments.
 function pieces(swift) {
@@ -19,14 +20,24 @@ function pieces(swift) {
   return out;
 }
 
-test("every word in AdminWords.swift is the web's", () => {
-  const src = read("ios/LChatCore/Sources/LChatCore/AdminWords.swift");
+const words = (file) => {
+  const src = read(`ios/LChatCore/Sources/LChatCore/${file}.swift`);
   const begin = src.indexOf("// BEGIN ADMIN_WORDS"), end = src.indexOf("// END ADMIN_WORDS");
-  assert.ok(begin > 0 && end > begin, "AdminWords.swift must keep its BEGIN and END");
+  assert.ok(begin > 0 && end > begin, file + ".swift must keep its BEGIN and END");
+  return { src, found: pieces(src.slice(begin, end)) };
+};
+
+test("every word in AdminWords.swift is the web's", () => {
+  const { src, found } = words("AdminWords");
   const topics = [...src.matchAll(/case \.\w+: "([A-Z][^"]*)"/g)].map((m) => m[1]);
   assert.equal(topics.length, 7);
-  const found = [...pieces(src.slice(begin, end)), ...topics];
   assert.ok(found.length > 50, "found only " + found.length);
+  assert.deepEqual([...found, ...topics].filter((p) => !web.includes(p)), []);
+});
+
+test("and in AdminReportWords.swift", () => {
+  const { found } = words("AdminReportWords");
+  assert.ok(found.length > 60, "found only " + found.length);
   assert.deepEqual(found.filter((p) => !web.includes(p)), []);
 });
 

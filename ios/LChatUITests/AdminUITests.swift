@@ -62,6 +62,7 @@ import XCTest
         see("Invited by Ben")
         see("Sopranos")
         try check("person")
+        try await reports()
         press("Remove and ban")
         see("They could still come back as a new person")
         try check("ban", audit: false)
@@ -86,7 +87,7 @@ import XCTest
         press("Chidi")
         press("Message")
         XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 10))
-        try await db("SELECT count(*) FROM threads WHERE kind = 'dm'", "1")
+        try await db("SELECT count(*) FROM threads WHERE kind = 'dm'", "2") // Finn's, for the warning, and Chidi's
 
         // The same two on someone's card, from their chat and from a group's.
         let people = try await get("/sql?q=SELECT%20count(*)%20FROM%20users")
@@ -107,6 +108,42 @@ import XCTest
         try card("card-member", press: "Remove and ban")
         try await db("SELECT count(*) + 2 FROM users", people)
         try await db("SELECT count(*) FROM bans", "2")
+    }
+
+    /// From Finn's page to one of the reports about them, a warning, and back.
+    private func reports() async throws {
+        press("Named in 2 reports")
+        see("A report is one side of the story.")
+        see("Open, 2")
+        see("From Dara, in Rehearsals. Today, ")
+        try check("reports")
+        press("Finn: spam")
+        see("What Dara said")
+        see("Third time this week.")
+        see("Cheap concert tickets")
+        try check("report")
+        scrollTo("Remove from Rehearsals")
+        see("Remove an access level…")
+        press("Send Finn a warning…")
+        let words = app.descendants(matching: .any).matching(NSPredicate(format: "value BEGINSWITH 'Someone reported how'")).firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        try check("warning")
+        press("Send the warning")
+        see("Closed by Aoife. A warning was sent.")
+        try check("report-closed")
+        try await db("SELECT count(*) FROM messages m JOIN threads t ON t.id = m.thread_id WHERE t.kind = 'dm'", "1")
+        try await db("SELECT group_concat(status || action, ' ') FROM (SELECT * FROM reports ORDER BY status)", "open resolvedwarned")
+        back()
+        see("Open, 1")
+        app.buttons["Closed"].firstMatch.tap()
+        see("Closed by Aoife. A warning was sent.")
+        press("What admins have done")
+        see("Aoife warned Finn")
+        see("Aoife made Dara an admin")
+        try check("log")
+        back()
+        back()
+        see("Invited by Ben")
     }
 
     private func openSpace() {

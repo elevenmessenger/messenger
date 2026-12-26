@@ -55,12 +55,12 @@ public final class AdminSpaces: ObservableObject {
         guard let me = try? await api.getJSON("/api/me", Me.self) else { return }
         note(instance.id, runs: me.role == "admin")
         guard me.role == "admin" else { return }
-        struct Reports: Decodable { let reports: [AdminModel.Report] }
+        struct Reports: Decodable { let reports: [AdminReport] }
         struct Requests: Decodable { let requests: [AdminModel.Asking] }
         async let filed = api.adminRead("/api/admin/reports", Reports.self).value
         async let asking = api.adminRead("/api/admin/join-requests", Requests.self).value
         if let r = await filed?.reports, let q = await asking?.requests {
-            note(instance.id, waiting: r.filter { $0.status == "open" }.count + q.count)
+            note(instance.id, waiting: r.filter(\.isOpen).count + q.count)
         }
     }
 }

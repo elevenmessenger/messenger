@@ -5,11 +5,6 @@ import Foundation
 // them, so they can't disagree. The web's half is adminpage.js.
 @MainActor
 public final class AdminModel: ObservableObject {
-    struct Report: Decodable {
-        let id: String
-        let reported_id: String
-        let status: String
-    }
     struct Asking: Decodable {
         let id: String
         var blob: String?
@@ -21,14 +16,18 @@ public final class AdminModel: ObservableObject {
 
     @Published public private(set) var state = State.loading
     @Published public private(set) var people: [AdminPerson] = []
-    @Published private(set) var open: [Report] = []
+    /// Every report, the open ones first and the newest of each before the rest.
+    /// What's done about them is in AdminReports.swift.
+    @Published var reports: [AdminReport] = []
+    var open: [AdminReport] { reports.filter(\.isOpen) }
+    var closing = AdminClosing()
     /// The names of those asking, "" for one this admin can't open.
     @Published public private(set) var asking: [String] = []
     @Published private(set) var levels: [(id: String, name: String, members: [String])] = []
 
     public let store: ThreadStore
-    private let api: LChatAPI?
-    private(set) var turn = 0 // goes up with every reading
+    let api: LChatAPI?
+    var turn = 0 // goes up with every reading, and every change
 
     init(store: ThreadStore, api: LChatAPI?) {
         self.store = store
@@ -67,7 +66,7 @@ public final class AdminModel: ObservableObject {
     }
 
     var reportsLine: String {
-        AdminWords.about(open.map { r in (id: r.reported_id, name: person(r.reported_id)?.name ?? AdminWords.formerMember) })
+        AdminWords.about(open.map { (id: $0.reported_id, name: name(of: $0.reported_id)) })
     }
     /// Who's asking, when there are few enough to say and every name opens.
     var askingLine: String {
@@ -80,7 +79,7 @@ public final class AdminModel: ObservableObject {
         // A space that hasn't been open yet: its names need its key.
         if store.roster.isEmpty { await store.refresh() }
         struct Users: Decodable { let users: [AdminUserRow] }
-        struct Reports: Decodable { let reports: [Report] }
+        struct Reports: Decodable { let reports: [AdminReport] }
         struct Requests: Decodable { let requests: [Asking] }
         struct Tiers: Decodable { let tiers: [TierRow]? }
         turn += 1
@@ -92,20 +91,23 @@ public final class AdminModel: ObservableObject {
         let (e, f, k, t) = await (everyone, filed, knocks, tiers)
         guard mine == turn else { return }
         if e.forbidden { state = .gone; return }
-        guard let rows = e.value?.users, let reports = f.value?.reports, let requests = k.value?.requests else {
+        guard let rows = e.value?.users, let filed = f.value?.reports, let requests = k.value?.requests else {
             if state != .ready { state = .failed }
             return
         }
         let key = store.instanceKey().flatMap { try? GroupKey(base64url: $0) }
         let names = store.nicknames, me = store.myUserId, priv = store.instance.userPriv, pq = store.instance.userPqPriv
         // Hundreds of names to open, so not while the page is being drawn.
+        // A report's words never change, so they're only opened once.
+        let read = Dictionary(reports.map { ($0.id, $0.content) }, uniquingKeysWith: { a, _ in a }).compactMapValues { $0 }
         let opened = await Task.detached(priority: .userInitiated) {
-            (AdminUserRow.open(rows, key: key, nicknames: names, me: me), requests.map { Self.name(of: $0, priv: priv, pq: pq) })
+            (AdminUserRow.open(rows, key: key, nicknames: names, me: me), requests.map { Self.name(of: $0, priv: priv, pq: pq) },
+             filed.map { $0.opened(read[$0.id], priv: priv, pq: pq) })
         }.value
         guard mine == turn else { return }
         people = opened.0
         asking = opened.1
-        open = reports.filter { $0.status == "open" }
+        reports = opened.2
         // The levels are only words beside a name, so losing them isn't a failure.
         if let t { levels = (t.tiers ?? []).map { ($0.id, $0.name ?? "", $0.members ?? []) } }
         state = .ready

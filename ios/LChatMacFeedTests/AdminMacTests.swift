@@ -74,6 +74,36 @@ final class AdminMacTests: MacScreenTestCase {
         XCTAssertEqual(spaces.asked, first)
     }
 
+    private func reports(_ inst: SavedInstance) async throws {
+        MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.reports))
+        await see("Open, 2")
+        await see("From Dara, in Rehearsals. Today, ")
+        picture("reports-\(look)", whole: true)
+        await press("Finn: spam")
+        await see("What Dara said")
+        await see("Cheap concert tickets")
+        await see("Remove from Rehearsals")
+        picture("report-\(look)", whole: true)
+        await press("Remove an access level…")
+        await see("Access level to remove")
+        await see("Sopranos")
+        await pause(0.5)
+        picture("level-\(look)", whole: true)
+        await press("Cancel")
+        await gone("Access level to remove")
+        await press("Send Finn a warning…")
+        await see("Someone reported how you’ve behaved here.")
+        await pause(0.5)
+        picture("warning-\(look)", whole: true)
+        await press("Send the warning")
+        await see("Closed by Aoife. A warning was sent.")
+        try await db("SELECT count(*) FROM messages m JOIN threads t ON t.id = m.thread_id WHERE t.kind = 'dm'", "1")
+        try await db("SELECT count(*) FROM reports WHERE action = 'warned'", "1")
+        MacSettingsRoute.shared.show(.space(inst.id), at: .log)
+        await see("Aoife warned Finn")
+        picture("log-\(look)", whole: true)
+    }
+
     func testAnAdminSeesToTheirSpace() async throws {
         // The app's own main window, and Settings before there's a space.
         for _ in 0..<50 where app == nil {
@@ -122,6 +152,8 @@ final class AdminMacTests: MacScreenTestCase {
         await see("Dara is an admin now.")
         try await db("SELECT count(*) FROM users WHERE role='admin'", "3")
         picture("person-\(look)", whole: true)
+
+        try await reports(inst)
 
         // Another way in, at a person's page, and what isn't native yet.
         let finn = try await get("/sql?q=" + "SELECT%20DISTINCT%20reported_id%20FROM%20reports")
