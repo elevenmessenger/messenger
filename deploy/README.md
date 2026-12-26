@@ -20,7 +20,7 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops carloku deploy [app]   # Carloku: build arm64+amd64, ship, edge, watch (edge = production)
 ./deploy/ops carloku status [app]   # channels + routes
 ./deploy/ops carloku bots   [app]   # the space's bots as a sidecar (LCHAT_ADMIN_TOKEN=…)
-./deploy/ops carloku bots-limit [app] [--apply]   # how long a bot runs before Carloku restarts it (a day)
+./deploy/ops carloku bots-limit [app] [--apply]   # ask Carloku for a day between a bot's restarts (not working yet: docs/carlos-deploy.md)
 ./deploy/ops carloku ai status|probe|switch|rollback   # the bots' model provider (probe/switch: own terminal)
 ./deploy/ops carloku fleet plan|create|add-box|host-env|move   # phase 2: our boxes as a Carloku fleet (dry run until --apply)
 ./deploy/ops canary create x     # per-session test instance (test-x.11ch.at)
