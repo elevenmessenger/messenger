@@ -229,9 +229,9 @@ const cases = {
     await openChat(page);
     await settings.waitFor();
     // A real report's line comes once for however many there are at once, and
-    // another case may have just had it.
+    // another case may have just had it. Or it may land here as well: the last.
     await page.evaluate(async () => (await import("/static/apps.js")).emitAppEvent((await import("/static/shellstate.js")).activeId, { type: "admin.report", n: 1 }));
-    const see = page.getByRole("button", { name: "See the report" });
+    const see = page.getByRole("button", { name: "See the report" }).last();
     await see.waitFor();
     await role("member");
     await until("no Settings", () => settings.count(), (n) => n === 0);
