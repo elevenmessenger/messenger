@@ -44,7 +44,8 @@ struct AdminLevelList: View {
                 }
                 if pay.platform == true {
                     Section {
-                        Text(pay.available == true ? AdminLevelWords.connected(as: pay.account_id ?? "") : AdminLevelWords.inBrowser)
+                        Text(pay.available == true ? AdminLevelWords.connected(as: pay.account_id ?? "")
+                            : model.levelState.noStripe ? AdminLevelWords.cantConnect : AdminLevelWords.inBrowser)
                     } header: { AdminHead(AdminLevelWords.payments) }
                 }
                 Section {

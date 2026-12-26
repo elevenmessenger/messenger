@@ -2,9 +2,8 @@ import Foundation
 
 // 🤖 The words on Admin's Apps and bots pages, and what decides between them: the
 // native twin of the web's web/static/adminappswords.js (and adminappspage.js, and
-// adminbotspage.js). WAITING FOR COPY REVIEW, with the web's (#1886): what's
-// changed there changes here too. test/adminwords-native.test.mjs fails on any
-// text the web hasn't.
+// adminbotspage.js). What's changed there changes here too, and goes through copy
+// review first. test/adminwords-native.test.mjs fails on any text the web hasn't.
 enum AdminAppWords {
     // BEGIN ADMIN_WORDS
     static let intro = "Turning something off stops new use. Chats that already have it keep working."
