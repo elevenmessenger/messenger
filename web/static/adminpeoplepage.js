@@ -83,7 +83,7 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
   const sorry = (words) => { done.textContent = words; done.focus(); };
 
   const joined = (p) => {
-    const admins = data.here.filter((x) => x.role === "admin").length, levels = data.levelsOf(p.id).join(", ");
+    const admins = data.here.filter((x) => x.role === "admin").length, levels = data.levelsOf(p.id).join(", "), pays = W.paying(data.levels, p.id);
     const asks = (key, title, sub, words, run, danger) => row({ key, title, sub, danger, onclick: () => ask(key, words, run) });
     const about = [
       !p.me && row({ key: "message", title: "Message", onclick: once(async (here) => {
@@ -101,8 +101,8 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
       ]),
       p.me && p.role === "admin" && admins < 2 && h("p", { class: "adminnote" }, W.LAST),
       !p.me && rows([
-        asks("remove", W.REMOVE, W.REMOVE_SUB, W.ASK.remove(p.name), remove(p, false), true),
-        asks("ban", W.BAN, W.BAN_SUB, W.ASK.ban(p.name), remove(p, true), true),
+        asks("remove", W.REMOVE, W.REMOVE_SUB, W.ASK.remove(p.name, pays), remove(p, false), true),
+        asks("ban", W.BAN, W.BAN_SUB, W.ASK.ban(p.name, pays), remove(p, true), true),
       ]),
     ];
   };

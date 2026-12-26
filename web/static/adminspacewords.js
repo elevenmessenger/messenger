@@ -58,4 +58,5 @@ export const FIX_GROUPS = "Open groups will become invite-only. You can open the
 export const FIX_GO = "Start with a new key…";
 export const FIX_ASK = "Start with a new key? What’s listed above can’t be brought back.";
 export const FIX_YES = "Start with a new key";
-export const FIX_DONE = "Done. A new key will be made the next time someone opens this space.";
+export const FIX_MADE = "Done. A new key has been made, and names will come back as people open Eleven.";
+export const FIX_DONE = "Done. A new key will be made the next time someone opens this space."; // when it couldn't be made straight away

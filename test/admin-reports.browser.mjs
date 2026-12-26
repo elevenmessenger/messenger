@@ -202,9 +202,18 @@ const cases = {
     const who = await filed("Uma Frost", "again"), { page, about, report: id } = who;
     assert.equal(await button(page, "Remove an access level…").count(), 0, "they have none");
     for (const [t, n] of [["lvl-a", "Altos"], ["lvl-b", "Basses"]]) sql(`INSERT INTO tiers(id,name,created_at) VALUES('${t}','${n}',1); INSERT INTO user_tiers(tier_id,user_id,created_at) VALUES('${t}','${about.id}',1);`);
+    // They pay for one of the two, as the server says it to an admin.
+    await page.route("**/api/tiers?**", async (r) => {
+      const res = await r.fetch(), got = await res.json();
+      for (const t of got.tiers) if (t.id === "lvl-a") t.paying = [about.id];
+      await r.fulfill({ response: res, json: got });
+    });
     await who.load("#admin/reports/" + id);
     await button(page, "Remove an access level…").click();
+    const said = () => page.locator(".adminask").innerText().then((t) => t.includes("Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically."));
+    assert.ok(await said());
     await page.locator(".adminask select").selectOption({ label: "Basses" });
+    assert.ok(!(await said()), "only for the one they pay for");
     await button(page, "Remove level from Uma Frost").click();
     await until("closed", () => focused(page), (t) => t === "Closed by Aoife. An access level was removed.");
     assert.equal(outcome(id), "resolved demoted");
@@ -215,9 +224,14 @@ const cases = {
       ["Vera Holt", "Remove from the space", /^Remove Vera Holt from this space\?/, "Closed by Aoife. They were removed from the space.", "resolved removed_space"],
       ["Wim Stark", "Remove and ban", /^Remove and ban Wim Stark\?/, "Closed by Aoife. They were banned.", "resolved banned"],
     ]) {
-      const { page, about, report: id } = await filed(called, "again");
+      const who = await filed(called, "again"), { page, about, report: id } = who;
       await button(page, press).click();
-      await until("the question", () => focused(page), (t) => question.test(t));
+      await until("the question", () => focused(page), (t) => question.test(t) && !t.includes("payments"));
+      await button(page, "Cancel").click();
+      sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-${id}','Reeds',1); INSERT INTO user_tiers(tier_id,user_id,created_at,status,ext_sub) VALUES('lvl-${id}','${about.id}',1,'active','sub_${id}');`);
+      await who.load("#admin/reports/" + id);
+      await button(page, press).click();
+      await until("the question", () => focused(page), (t) => question.test(t) && t.includes("Their payments for access levels stop straight away."));
       await button(page, press).click();
       await until("closed", () => focused(page), (t) => t === line);
       assert.equal(outcome(id), action);

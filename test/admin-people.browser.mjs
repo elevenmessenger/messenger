@@ -36,7 +36,7 @@ const cases = {
     const all = await page.locator(".adminpage-main .adminrow:visible").allInnerTexts();
     assert.match(all[0], /Aoife[\s\S]*You[\s\S]*Admin/, "me first");
     assert.ok(all.findIndex((t) => t.includes("Bertille")) < all.findIndex((t) => t.includes("Zadie")), "then by name");
-    const search = page.getByLabel("Search people");
+    const search = page.locator(".adminsearch:visible");
     await search.fill("zadie");
     await gone(page, "Bertille Moss");
     assert.equal(await row(page, "Zadie Ashe").count(), 1);
@@ -125,7 +125,13 @@ const cases = {
     const who = await boss(["Ivo Lark"]), { page, others: [ivo] } = who;
     await row(page, "Ivo Lark").click();
     await button(page, "Remove and ban").click();
-    await until("the question", () => focused(page), (t) => t.startsWith("Remove and ban Ivo Lark?"));
+    await until("the question", () => focused(page), (t) => t.startsWith("Remove and ban Ivo Lark?") && !t.includes("payments"));
+    await button(page, "Cancel").click();
+    // Now they pay for something, which stops.
+    sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-p','Reeds',1); INSERT INTO user_tiers(tier_id,user_id,created_at,status,ext_sub) VALUES('lvl-p','${ivo.id}',1,'active','sub_p');`);
+    await who.load("#admin/people/" + ivo.id);
+    await button(page, "Remove and ban").click();
+    await until("the question", () => focused(page), (t) => t.includes("Their payments for access levels stop straight away. Nothing is refunded automatically."));
     await button(page, "Remove and ban").click();
     await at(page, "People");
     await gone(page, "Ivo Lark");

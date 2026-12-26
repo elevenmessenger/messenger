@@ -24,6 +24,19 @@ import { GONE, LOAD, placeIn } from "/static/admintopics.js";
 const CHATS = "Back to chats";
 const SETTINGS = "Settings";
 
+// A trip to Stripe leaves the page, and comes back to the chats (shell.js's
+// completeOAuthReturn). stripe is how it ended, until Access levels has said so.
+let stripe = null;
+export function takeStripe() {
+  const was = stripe;
+  stripe = null;
+  return was;
+}
+if (!window.__lchatEmbed) window.addEventListener("lchat:billing-changed", (e) => {
+  stripe = !!e.detail.ok;
+  if (verbs.isAdmin()) openAdmin("levels");
+});
+
 let page = null; // the page, while it's open
 let shown = null; // what adminpage.js drew in it: { show(place), topic(), refresh(), people(), seen() }
 let told = ""; // the one line it shows instead: GONE or LOAD
@@ -112,7 +125,7 @@ export function openFromLine(topic) {
 // asking the server until the whole page was reloaded, and a reload loses a
 // message that's being edited. A fetch that failed can be made again, and the
 // import then finds the files in the browser's cache.
-export const PARTS = ["adminappsbridge", "adminappspage", "adminappswords", "adminask", "adminbotspage", "adminlinkspage", "adminlinkwords", "adminoverview", "adminpage", "adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "adminpeoplepage", "adminprofilepage", "adminreportspage", "adminreportwords", "adminrows", "adminserverpage", "adminspacewords", "adminwords", "aimodels", "contribute-ui", "invitelink"];
+export const PARTS = ["adminappsbridge", "adminappspage", "adminappswords", "adminask", "adminbotspage", "adminlevelsbridge", "adminlevelspage", "adminlevelwords", "adminlinkspage", "adminlinkwords", "adminoverview", "adminpage", "adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "adminpeoplepage", "adminprofilepage", "adminreportspage", "adminreportwords", "adminrows", "adminserverpage", "adminspacewords", "adminwords", "aimodels", "contribute-ui", "invitelink"];
 const GATHER = 3000;
 const QUIET = 20_000; // how long to go without hearing anything before saying so
 

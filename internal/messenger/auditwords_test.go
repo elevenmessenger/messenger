@@ -19,7 +19,7 @@ import (
 
 // wordless are the ones waiting for words from a copy review. Only ever take
 // from this list.
-var wordless = []string{"join.auto", "joinlink.approval.auto", "joinlink.approval.manual"}
+var wordless = []string{}
 
 func TestEveryAuditedActionHasWords(t *testing.T) {
 	deeds := jsKeys(t, "DEEDS")
