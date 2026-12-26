@@ -375,6 +375,9 @@ Frontend module layout:
   chat, or a part that's missing), and the check for a newer version. The waiting
   is inline in `web/pages/index.html`, for when no script arrived. Browser suite:
   `test/dropped.browser.mjs`.
+- 🤖 `invitebinds.js` — checking that somebody who joined is who was invited: the
+  key from each link made for them, kept in this browser, and the check. Browser
+  suite: `test/resent-invite.browser.mjs`.
 - 🤖 `removeperson.js` — removing or banning someone from their profile card or
   the ⋮ menu of a chat with them, in the words of Admin's People page
   (`adminwords.js`). Browser suite: `test/remove-person.browser.mjs`.
