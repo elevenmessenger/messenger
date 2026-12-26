@@ -87,6 +87,9 @@ type SubEvent struct {
 	// lifecycle follows; Deleted on a Lifetime event is a refund/chargeback,
 	// which revokes immediately. ExtSub carries the payment intent id.
 	Lifetime bool
+	// The Stripe account it came from, and the mark this space puts on its own
+	// checkouts (billingSpaceID).
+	Account, SpaceID string
 }
 
 // CheckoutReq is what a member's subscribe needs from the provider.
@@ -94,6 +97,7 @@ type CheckoutReq struct {
 	TierID     string
 	PriceRef   string
 	UserRef    string // our uid — rides as subscription metadata for the webhook
+	SpaceID    string // this space's mark, which rides beside it (billingSpaceID)
 	SuccessURL string
 	CancelURL  string
 	// Once marks a lifetime purchase: mode=payment instead of subscription.
@@ -114,6 +118,11 @@ type PayProvider interface {
 	SubState(ctx context.Context, extSub string) (SubEvent, bool, error)
 	Checkout(ctx context.Context, req CheckoutReq) (url string, err error)
 	Cancel(ctx context.Context, extSub string) error
+	// End cancels it now, with no refund, on the account it's on. nil means it's
+	// gone, whoever ended it (endsubs.go).
+	End(ctx context.Context, account, extSub string) error
+	// Account is the Stripe account subscriptions made now are on.
+	Account() string
 	// Resume un-cancels a subscription still in its paid period (clears
 	// cancel_at_period_end) — the correct "Resume" for an ending membership,
 	// so it never starts a second subscription that double-charges.
@@ -137,6 +146,8 @@ type noPay struct{}
 func (noPay) Configured() bool                                          { return false }
 func (noPay) Checkout(context.Context, CheckoutReq) (string, error)     { return "", errBillingOff }
 func (noPay) Cancel(context.Context, string) error                      { return errBillingOff }
+func (noPay) End(context.Context, string, string) error                 { return errBillingOff }
+func (noPay) Account() string                                           { return "" }
 func (noPay) Resume(context.Context, string) error                      { return errBillingOff }
 func (noPay) SwitchLevel(context.Context, string, string, string) error { return errBillingOff }
 func (noPay) CreatePrice(context.Context, string, int, string, string) (string, error) {
@@ -203,7 +214,7 @@ func newPayProvider(db *DB) PayProvider {
 //     last paid-until, then revoke.
 //   - deleted/canceled outright → revoke on the next sweep.
 func applySubEvent(db *DB, ev SubEvent, tierID, userID string, now int64) (active bool, err error) {
-	e := Entitlement{TierID: tierID, UserID: userID, ExtSub: ev.ExtSub, ExtCustomer: ev.ExtCustomer}
+	e := Entitlement{TierID: tierID, UserID: userID, ExtSub: ev.ExtSub, ExtCustomer: ev.ExtCustomer, Account: ev.Account}
 	switch {
 	case ev.Lifetime && (ev.Deleted || ev.Status == "canceled"):
 		// A refund/chargeback un-buys a lifetime purchase: revoke immediately —
@@ -292,6 +303,7 @@ func (s *Server) runBillingSweep(now int64) int {
 		s.prodTiersChanged(e.UserID) // their tabs learn their access ended
 	}
 	s.repairEntitlements(now)
+	s.endSubs()
 	return n
 }
 
@@ -337,6 +349,7 @@ func (s *Server) repairEntitlements(now int64) {
 // startBillingSweep runs the grace→revoke sweep hourly for the instance's life.
 func (s *Server) startBillingSweep() {
 	go func() {
+		s.endSubs() // a space that sleeps may not be up for an hour
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
 		for range t.C {
@@ -409,6 +422,7 @@ func (p *stripeConnect) Checkout(ctx context.Context, r CheckoutReq) (string, er
 	form.Set("cancel_url", r.CancelURL)
 	form.Set("metadata[user_ref]", r.UserRef)
 	form.Set("metadata[tier_ref]", r.TierID)
+	form.Set("metadata[space_id]", r.SpaceID)
 	if r.Once {
 		// Lifetime purchase: one payment, no subscription. Payment mode takes
 		// the platform fee as a fixed amount, computed from the same percent.
@@ -419,6 +433,7 @@ func (p *stripeConnect) Checkout(ctx context.Context, r CheckoutReq) (string, er
 		form.Set("payment_intent_data[application_fee_amount]", strconv.Itoa(onceFeeMinor(r.AmountMinor)))
 		form.Set("payment_intent_data[metadata][user_ref]", r.UserRef)
 		form.Set("payment_intent_data[metadata][tier_ref]", r.TierID)
+		form.Set("payment_intent_data[metadata][space_id]", r.SpaceID)
 	} else {
 		form.Set("mode", "subscription")
 		// The platform fee, and the metadata that routes every later
@@ -426,6 +441,7 @@ func (p *stripeConnect) Checkout(ctx context.Context, r CheckoutReq) (string, er
 		form.Set("subscription_data[application_fee_percent]", applicationFeePercent)
 		form.Set("subscription_data[metadata][user_ref]", r.UserRef)
 		form.Set("subscription_data[metadata][tier_ref]", r.TierID)
+		form.Set("subscription_data[metadata][space_id]", r.SpaceID)
 	}
 	body, err := p.post(ctx, "/v1/checkout/sessions", form)
 	if err != nil {
@@ -574,7 +590,7 @@ func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error
 			}
 			return []SubEvent{{
 				ExtSub: o.PaymentIntent, ExtCustomer: o.Customer,
-				UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
+				UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"], SpaceID: o.Metadata["space_id"],
 				Status: "active", Created: ev.Created, AllowCreate: true, Lifetime: true,
 			}}, nil
 		}
@@ -583,7 +599,7 @@ func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error
 		}
 		return []SubEvent{{
 			ExtSub: o.Subscription, ExtCustomer: o.Customer,
-			UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
+			UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"], SpaceID: o.Metadata["space_id"],
 			Status: "active", Created: ev.Created, AllowCreate: true, Checkout: true,
 		}}, nil
 	case ev.Type == "charge.refunded" || ev.Type == "charge.dispute.created":
@@ -659,7 +675,7 @@ func (o *subObject) subEvent() SubEvent {
 	}
 	return SubEvent{
 		ExtSub: o.ID, ExtCustomer: o.Customer,
-		UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
+		UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"], SpaceID: o.Metadata["space_id"],
 		Status:            status,
 		CurrentPeriodEnd:  cpe,
 		CancelAtPeriodEnd: o.CancelAtPeriodEnd,

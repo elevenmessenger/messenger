@@ -3,8 +3,10 @@ package messenger
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -19,6 +21,9 @@ type fakePay struct {
 	resumed     []string
 	events      []SubEvent          // returned by the next ParseWebhook
 	subStates   map[string]SubEvent // SubState fixtures: extSub → current provider truth
+	mu          sync.Mutex
+	asked       []string        // "account sub" for each End
+	down        map[string]bool // subs End can't reach, or "all"
 }
 
 func (f *fakePay) Configured() bool { return true }
@@ -27,6 +32,16 @@ func (f *fakePay) Checkout(context.Context, CheckoutReq) (string, error) {
 }
 func (f *fakePay) Cancel(_ context.Context, sub string) error {
 	f.cancelled = append(f.cancelled, sub)
+	return nil
+}
+func (f *fakePay) Account() string { return "acct_now" }
+func (f *fakePay) End(_ context.Context, account, sub string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, account+" "+sub)
+	if f.down[sub] || f.down["all"] {
+		return errors.New("no answer")
+	}
 	return nil
 }
 func (f *fakePay) Resume(_ context.Context, sub string) error {

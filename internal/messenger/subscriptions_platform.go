@@ -156,6 +156,7 @@ func (p *stripePlatform) Checkout(ctx context.Context, r CheckoutReq) (string, e
 	form.Set("metadata[user_ref]", r.UserRef)
 	form.Set("metadata[tier_ref]", r.TierID)
 	form.Set("metadata[space_ref]", acct)
+	form.Set("metadata[space_id]", r.SpaceID)
 	if r.Once {
 		// Lifetime purchase: one payment, structurally split like the
 		// subscription case — but payment mode has no amount_percent, so the
@@ -168,6 +169,7 @@ func (p *stripePlatform) Checkout(ctx context.Context, r CheckoutReq) (string, e
 		form.Set("payment_intent_data[metadata][user_ref]", r.UserRef)
 		form.Set("payment_intent_data[metadata][tier_ref]", r.TierID)
 		form.Set("payment_intent_data[metadata][space_ref]", acct)
+		form.Set("payment_intent_data[metadata][space_id]", r.SpaceID)
 	} else {
 		form.Set("mode", "subscription")
 		// The structural split: the admin's share of every invoice transfers
@@ -179,6 +181,7 @@ func (p *stripePlatform) Checkout(ctx context.Context, r CheckoutReq) (string, e
 		form.Set("subscription_data[metadata][user_ref]", r.UserRef)
 		form.Set("subscription_data[metadata][tier_ref]", r.TierID)
 		form.Set("subscription_data[metadata][space_ref]", acct)
+		form.Set("subscription_data[metadata][space_id]", r.SpaceID)
 	}
 	body, err := p.post(ctx, "/v1/checkout/sessions", form)
 	if err != nil {
@@ -339,7 +342,7 @@ func (p *stripePlatform) ParseWebhook(sig string, body []byte) ([]SubEvent, erro
 			}
 			return []SubEvent{{
 				ExtSub: o.PaymentIntent, ExtCustomer: o.Customer,
-				UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
+				UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"], SpaceID: o.Metadata["space_id"],
 				Status: "active", Created: ev.Created, AllowCreate: true, Lifetime: true,
 			}}, nil
 		}
@@ -348,7 +351,7 @@ func (p *stripePlatform) ParseWebhook(sig string, body []byte) ([]SubEvent, erro
 		}
 		return []SubEvent{{
 			ExtSub: o.Subscription, ExtCustomer: o.Customer,
-			UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"],
+			UserRef: o.Metadata["user_ref"], TierRef: o.Metadata["tier_ref"], SpaceID: o.Metadata["space_id"],
 			Status: "active", Created: ev.Created, AllowCreate: true, Checkout: true,
 		}}, nil
 	case ev.Type == "charge.refunded" || ev.Type == "charge.dispute.created":

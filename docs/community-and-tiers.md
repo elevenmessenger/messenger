@@ -108,6 +108,15 @@ never lapse). Lapse → the standard **30-day grace** → revocation:
   today** (`removeUser` deletes tokens + key rows; it does not rekey). Be
   honest in member-facing copy: a lapsed member keeps what their device
   already downloaded — true of every E2EE system.
+- 🤖 **Taken out by an admin, there's no grace, and what they pay stops too**
+  (Paul, 2026-12-26). Out of the level, out of the space, banned, or the level
+  deleted: the subscription is cancelled at Stripe straight away, with no
+  automatic refund. It's written down in the same transaction as the removal and
+  retried until Stripe says it's gone (`internal/messenger/endsubs.go`). A
+  checkout finished after the person had left, or after the level was deleted,
+  is ended the same way, if it carries this space's own mark: two spaces can
+  share a Stripe account, and each hears about the other's. A one-time purchase
+  has nothing to cancel. A refund, if there should be one, is made in Stripe.
 - **Later, optional:** lazy epoch rotation — a client mints `silver-key-v2`,
   rewraps to current holders, and new groups/wraps use v2. An upgrade, not a
   prerequisite; nothing in layers 1–3 depends on it.

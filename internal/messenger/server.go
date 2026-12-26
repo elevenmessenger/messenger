@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -145,6 +146,9 @@ type Server struct {
 	// (read the watermark, then write the row) spans separate statements,
 	// and webhooks arrive concurrently.
 	subFold sync.Mutex
+	// Subscriptions on their way out (endsubs.go): one run at a time.
+	endingSubs sync.Mutex
+	endingSoon atomic.Bool
 	// Tamper evidence (checkpoint.go): the per-instance checkpoint signing key.
 	// Empty ckptKeyPath (the default) stores the seed in the DB config so it
 	// rides restores; LCHAT_CHECKPOINT_KEY_FILE overrides to a file. ckptMu
@@ -1146,7 +1150,7 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 	me := map[string]any{
 		"user_id":      uid,
 		"device_count": s.db.devicesInUse(uid, token), "only_here": s.db.keyOnlyHere(uid, token),
-		"role":         s.db.userRole(uid),
+		"role": s.db.userRole(uid),
 		// The caller's pinned Away flag (not the effective state) — what the
 		// profile sheet's toggle reflects.
 		"away": pinned == presenceAway,
@@ -1791,32 +1795,6 @@ func (s *Server) postTier(w http.ResponseWriter, r *http.Request) {
 	httpjson.Write(w, http.StatusOK, map[string]any{"id": id})
 }
 
-func (s *Server) deleteTierHandler(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Token string `json:"token"`
-	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpjson.Error(w, http.StatusBadRequest, "bad request")
-		return
-	}
-	if _, ok := s.tierAdmin(w, body.Token); !ok {
-		return
-	}
-	id := r.PathValue("id")
-	// A level that still gates groups can't be deleted: those groups' keys
-	// are wrapped under it forever, and for self-serve joiners that wrap is
-	// their only key source (see deleteTier's comment).
-	if n := s.db.tierGatesThreads(id); n > 0 {
-		httpjson.Error(w, http.StatusConflict, "this level still limits groups")
-		return
-	}
-	if err := s.db.deleteTier(id); err != nil {
-		httpjson.Error(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
-}
-
 // postTierMember assigns a member to a tier ('admin' source). The prod fans
 // out two keyless hints: holders learn someone needs the key wrapped to them
 // (so an online holder acts immediately, no reload), and the assignee's own
@@ -1843,30 +1821,6 @@ func (s *Server) postTierMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.prodTierHolders(tierID, body.UserID)
-	s.prodTiersChanged(body.UserID)
-	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) postTierRemove(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Token  string `json:"token"`
-		UserID string `json:"user_id"`
-	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpjson.Error(w, http.StatusBadRequest, "bad request")
-		return
-	}
-	uid, ok := s.tierAdmin(w, body.Token)
-	if !ok {
-		return
-	}
-	if err := s.db.unassignTier(r.PathValue("id"), body.UserID); err != nil {
-		httpjson.Error(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	// Taking an access level away is a moderation-grade action (the "demote"
-	// rung on the ladder, issue #578) — record it.
-	s.db.addAudit(uid, "level.removed", body.UserID, "", "", r.PathValue("id"))
 	s.prodTiersChanged(body.UserID)
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
