@@ -151,11 +151,14 @@ final class AdminModelTests: XCTestCase {
     /// Whichever link they join with, it isn't taken for a swapped key.
     func testEitherOfTwoLinksProvesWhoJoined() throws {
         let keys = try (0..<3).map { _ in try InviteCrypto.derive(InviteCrypto.randomSecret()).bindKey }
-        let both = keys[0] + "," + keys[1]
+        let both = InviteCrypto.bindKeys(InviteCrypto.bindKeys(nil, adding: keys[0]), adding: keys[1])
         for (i, key) in keys.enumerated() {
             let mac = try XCTUnwrap(InviteCrypto.bindMac(bindKeyB64: key, pubB64: mine.pub))
             XCTAssertEqual(InviteCrypto.verifyBindMac(anyOf: both, pubB64: mine.pub, macB64: mac), i < 2)
         }
+        XCTAssertEqual(InviteCrypto.bindKeys(nil, adding: "a"), "a", "one link is kept as it always was")
+        XCTAssertEqual(InviteCrypto.bindKeys("a,b", adding: "a"), "b,a", "no link twice")
+        XCTAssertEqual((0..<12).reduce("") { InviteCrypto.bindKeys($0, adding: "\($1)") }, "2,3,4,5,6,7,8,9,10,11")
     }
 
     func testWords() {

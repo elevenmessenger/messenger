@@ -1768,7 +1768,7 @@ public final class ThreadStore: ObservableObject {
     }
     func rememberInviteBindKey(uid: String, bindKey: String) {
         var m = loadInviteBinds()
-        m[uid] = [m[uid], bindKey].compactMap { $0 }.joined(separator: ",") // sent again: either link may be the one used
+        m[uid] = InviteCrypto.bindKeys(m[uid], adding: bindKey) // sent again: any of the links may be the one used
         UserDefaults.standard.set(m, forKey: inviteBindsKey)
     }
     private func verifyInviteBindings() {
