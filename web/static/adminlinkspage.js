@@ -114,14 +114,17 @@ export function askingPage({ bridge, store, reload, redraw }) {
   };
   const paint = (d) => {
     const { asking } = data = d;
+    const here = list.contains(document.activeElement);
     repaint(list, seatsNote(store.got), asking.length ? rows(asking.map((q) => {
       const who = (q.intro && q.intro.name) || "Someone", about = q.intro ? q.intro.note : L.LOCKED;
-      return h("li", { class: "adminasking" }, h("h2", { tabindex: "-1" }, who), about && h("p", null, about), h("small", null, L.askedLine(q)),
+      return h("li", { class: "adminasking" }, h("h2", { tabindex: "-1", "data-key": "who-" + q.id }, who), about && h("p", null, about), h("small", null, L.askedLine(q)),
         h("div", null,
           h("button", { type: "button", "data-key": "in-" + q.id, "aria-label": `Let ${who} in`, onclick: decide(q, "approve", "Couldn't approve. Try again.") }, "Let them in"),
           h("button", { type: "button", class: "secondary", "data-key": "no-" + q.id, "aria-label": `Decline ${who}`, onclick: decide(q, "decline", "Couldn't decline. Try again.") }, "Decline")));
     })) : h("p", { class: "adminnote", tabindex: "-1" }, L.NO_ONE));
-    if (landing && !box.hidden) list.querySelector("h2, .adminnote")?.focus();
+    // And when whoever the focus was on has been answered by another admin.
+    const lost = here && !list.contains(document.activeElement);
+    if ((landing || lost) && !box.hidden) list.querySelector("h2, .adminnote")?.focus({ preventScroll: lost });
     landing = false;
   };
   return { box, paint, show: () => { done.textContent = ""; }, name: () => L.ASKING, gone: () => false };
