@@ -119,7 +119,7 @@ func TestEveryWayOutEndsTheSubscription(t *testing.T) {
 	gone := person("gone")
 	pays(t, srv, tier, gone, "sub_gone1")
 	pays(t, srv, other, gone, "sub_gone2")
-	do("DELETE", "/api/admin/users/"+gone, `{"member":true}`)
+	do("POST", "/api/admin/users/"+gone+"/remove", `{"member":true}`)
 	asked, _ = ending(t, srv, pay)
 	same(t, "out of the space", asked, "acct_now sub_gone1", "acct_now sub_gone2")
 
@@ -312,7 +312,7 @@ func TestTheAccountASubscriptionIsOn(t *testing.T) {
 	srv.db.setConfig("stripe_connect_account", "acct_before")
 	pays(t, srv, tier, uid, "sub_1")
 	srv.db.sql.Exec("UPDATE user_tiers SET ext_account = ''") // as one from before this was kept
-	if r := postJSON(t, ts.URL+"/api/billing/account", `{"token":"`+tok+`","account":"acct_after"}`); r.StatusCode != http.StatusOK {
+	if r := postJSON(t, ts.URL+"/api/admin/billing/account", `{"token":"`+tok+`","account":"acct_after"}`); r.StatusCode != http.StatusOK {
 		t.Fatal(r.StatusCode)
 	}
 	srv.leaving(func() error { return srv.db.removeFromTier(tier, uid) })
