@@ -24,14 +24,14 @@ export const styles = `
 .adminpage .adminprofile-invite { margin: -8px 0 24px; }
 `;
 
-// spaceStore holds the space's settings, read when a page that shows them is
-// opened. put is a change that worked: it's shown at once, and what was being
+// pageStore holds what read gives back, such as the space's settings, read when
+// a page that shows them is opened. put is a change that worked: it's shown at once, and what was being
 // read meanwhile may be from before it.
-export function spaceStore({ bridge, changed }) {
+export function pageStore({ read, changed }) {
   let turn = 0;
   const store = { got: null, failed: false, read: async () => {
     const mine = ++turn;
-    const got = await bridge.groupInfo();
+    const got = await read();
     if (mine !== turn) return;
     store.failed = !got;
     if (got) store.got = got;
