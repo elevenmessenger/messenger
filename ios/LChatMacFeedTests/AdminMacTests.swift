@@ -12,6 +12,8 @@ import XCTest
 @MainActor
 final class AdminMacTests: MacScreenTestCase {
     private var space: String { ProcessInfo.processInfo.environment["ADMIN_SPACE"] ?? "" }
+    /// A server that can't do what AdminUITests.older says.
+    private var older: Bool { ProcessInfo.processInfo.environment["OLDER"] != nil }
     private var look: String { ProcessInfo.processInfo.environment["LOOK"] ?? "light" }
     private var app: MacAppState!
 
@@ -376,18 +378,23 @@ final class AdminMacTests: MacScreenTestCase {
         picture("home-\(look)", whole: true)
 
         await press("People")
-        await see("Named in 2 reports")
+        if !older { await see("Named in 2 reports") }
         await see("Invited 3 days ago")
         await see("Dara")
         picture("people-\(look)", whole: true)
 
         await press("Dara")
-        await press("Make an admin")
-        await see("Make Dara an admin?")
-        picture("make-\(look)", whole: true)
-        await press("Make an admin")
-        await see("Dara is an admin now.")
-        try await db("SELECT count(*) FROM users WHERE role='admin'", "3")
+        if older {
+            await see("Remove from the space")
+            XCTAssertFalse(items().contains { $0.words.contains("Make an admin") }, "it can't be done there")
+        } else {
+            await press("Make an admin")
+            await see("Make Dara an admin?")
+            picture("make-\(look)", whole: true)
+            await press("Make an admin")
+            await see("Dara is an admin now.")
+            try await db("SELECT count(*) FROM users WHERE role='admin'", "3")
+        }
         picture("person-\(look)", whole: true)
 
         try await reports(inst)
@@ -399,7 +406,7 @@ final class AdminMacTests: MacScreenTestCase {
         // Another way in, at a person's page, and what isn't native yet.
         let finn = try await get("/sql?q=" + "SELECT%20DISTINCT%20reported_id%20FROM%20reports")
         MacSettingsRoute.shared.show(.space(inst.id), at: .person(finn))
-        await see("Invited by Ben")
+        if !older { await see("Invited by Ben") }
         await press("Remove and ban")
         await see("They could still come back as a new person")
         await press("Remove and ban")
