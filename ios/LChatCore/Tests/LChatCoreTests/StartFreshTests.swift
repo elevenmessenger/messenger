@@ -41,6 +41,20 @@ final class StartFreshTests: XCTestCase {
         XCTAssertEqual(ways([dev, "newkind/x"], []), .init(device: true), "a newer app's key might open it")
     }
 
+    func testStartFreshIsOfferedOnceEveryKeyWasTriedHereAndNotBefore() {
+        func ways(_ keys: [String], phrase: Bool = false, tried: Set<String>) -> LockedOut.Ways {
+            LockedOut.waysBack(keys: Dictionary(uniqueKeysWithValues: keys.map { ($0, "w") }),
+                               anchors: [.init(kind: "passkey", id: "credA"), .init(kind: "passkey", id: "credB")]
+                                   + (phrase ? [.init(kind: "phrase", id: "phrase")] : []), tried: tried)
+        }
+        XCTAssertFalse(ways([dev, "credA", "credB"], tried: ["credA"]).fresh, "the other one might")
+        XCTAssertEqual(ways([dev, "credA", "credB"], tried: ["credA", "credB"]),
+                       .init(passkey: true, device: true, fresh: true, tried: true), "the key stays in the list too")
+        XCTAssertEqual(ways([dev, "credA", "phrase/v1"], phrase: true, tried: ["credA"]),
+                       .init(phrase: true, passkey: true, device: true, lost: true, tried: true), "a phrase still opens it, unless it's lost")
+        XCTAssertFalse(ways([dev, "credA", "newkind/x"], tried: ["credA"]).fresh)
+    }
+
     func testAReadThatFailedNeverOffersStartFresh() {
         XCTAssertEqual(LockedOut.waysBack(keys: nil, anchors: []), .init())
         XCTAssertEqual(LockedOut.waysBack(keys: [dev: "w"], anchors: nil), .init())

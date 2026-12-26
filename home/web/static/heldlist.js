@@ -1,7 +1,7 @@
 // 🤖 heldlist.js: putting an old list's spaces back on the new list, after a
 // fresh start (home/startfresh.go holds the old one for 30 days). Pure rules over
 // injected reads and writes, so they run under Node (home/test/heldlist.test.mjs).
-// homeheld.js runs it in the page.
+// homeheld.js runs it in the page; the apps' twin is HeldList.swift.
 //
 // Whatever opens an old list can bring it back: this browser's own key, or a
 // saved key (a passkey) used where it still works. The old list keeps the keys it

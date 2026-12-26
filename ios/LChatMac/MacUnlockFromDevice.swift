@@ -27,6 +27,31 @@ extension SealedRecheck {
     }
 }
 
+extension MacHomeSignIn {
+    /// 🤖 iOS's passkeyDidntOpen: signed in is still signed in, so land it on
+    /// this Mac's own key if it has one, else on the locked screen. A key that
+    /// answered differently here is, in practice, 1Password's Mac app, and its
+    /// browser extension often does open the list, so the browser still opens
+    /// by itself, now over a screen that has the other ways in if it doesn't.
+    @available(macOS 15.0, *)
+    func passkeyDidntOpen(_ opening: PasskeyOpening, _ result: HomeAuth.Result, into app: MacAppState) async -> Phase {
+        var landed = Phase.sealed
+        if case .wrongKey = opening { LockedOut.notePasskeyTried(result.credentialID, .wrongKey) } else {
+            LockedOut.notePasskeyTried(result.credentialID, .noKey)
+        }
+        if LockedOut.signsIn(over: HomeSessionStore.load(), expired: SealedRecheck.shared.state == .expired) {
+            landed = await finishAnchor(HomeClient.AnchorFinish(token: result.token, proof: result.proof, created: false),
+                                        method: .passkey, into: app)
+        } else {
+            readWays() // the button may change
+            if case .noKey = opening { return .failed(LockoutCopy.t("locked.why.noKey")) }
+        }
+        guard case .wrongKey = opening, landed == .sealed else { return landed }
+        signInViaBrowser()
+        return .browser
+    }
+}
+
 /// iOS's SignInExpiredGate: home no longer knows this keyless sign-in, so
 /// `expired` stands in for what a locked session shows.
 struct MacSignInExpiredGate<Current: View, Expired: View>: View {
@@ -83,7 +108,7 @@ struct MacUnlockDoors: View {
         h.opening = model.phase == .syncing
         switch model.phase {
         case .failed(let msg): h.status = msg
-        case .browser: h.status = "Finishing sign-in in your browser…"
+        case .browser: h.status = LockoutCopy.t("mac.browser")
         default: break
         }
         if offersSwitchAccount {
@@ -139,7 +164,7 @@ struct MacSignedOutScreen: View {
     private var line: some View {
         let text = switch model.phase {
         case .failed(let msg): msg
-        case .browser: "Finishing sign-in in your browser…"
+        case .browser: LockoutCopy.t("mac.browser")
         default: SealedRecheck.expiredLine(deviceNoun: "Mac")
         }
         return Text(text).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)

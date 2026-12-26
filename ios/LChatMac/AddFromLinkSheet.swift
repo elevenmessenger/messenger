@@ -215,7 +215,7 @@ struct AddFromLinkSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if signIn.phase == .browser {
-                Text("Finishing sign-in in your browser…")
+                Text(LockoutCopy.t("mac.browser"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

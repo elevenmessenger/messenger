@@ -240,7 +240,9 @@ work this way (the keychain-held DEK).
   open it here: some password managers derive a different key in each app, and
   the entry may be right for another one. The passkey must still be on the
   account, checked before the save and again after it (`passkeyentry.js`). The
-  native apps don't do this yet. `/enroll` and `/restore` don't either.
+  native apps never add an entry by themselves: one made from an app's answer may
+  not open in the browser, and it would never be replaced. There it takes a "Fix
+  this". `/enroll` and `/restore` don't add one either.
 - 🤖 **An entry the passkey can't open here.** Signing in on the home page then
   ends signed in: on the list if this browser's own key opens it, else on the
   locked screen, never on an error. That screen stops leading with a passkey for
@@ -257,6 +259,20 @@ work this way (the keychain-held DEK).
   held, so Try again only saves. A key that can't derive one leads to the phrase.
   There is no Fix this for an entry that doesn't open here, because it may be
   right somewhere else.
+- 🤖 **The same in the apps** (`PasskeyOpening.swift`): a passkey with no entry,
+  or one that doesn't open, signs a signed-out person in and lands them on this
+  device's own key or the locked screen, which stops leading with a passkey that
+  was tried until the app is next started. Someone already signed in keeps that
+  sign-in, since the passkey they picked may be another account's. When an entry
+  doesn't open, the Mac still opens the browser by itself: 1Password's extension
+  often answers with the key that works.
+  The locked screen's line and the sheet say which it was, as on the web.
+- 🤖 **"Fix this" in the apps** (`PasskeyEntry.swift`, `KeyFixView.swift`): the same
+  step, in Ways to unlock, under the same rules (never replace an entry, check
+  the passkey is on the account before and after the save, hold the derived key in
+  memory only). It shows only where the app can ask for a passkey itself. The Mac
+  app people download can't, because it has no `webcredentials` entitlement, so
+  Fix this doesn't show there.
 - **Flows.** A fresh account through any door mints its DEK in the browser
   and wraps it to that browser; the first space enrolment saves the blob
   with no ceremony (blob-existence stays the creation-eligibility gate). An
@@ -371,15 +387,15 @@ new, empty list.
 - **So does a saved key.** The held list keeps its entries, so a passkey that opened
   the old list still does, wherever it derives the same key. When one is used, its
   derived key waits in memory until the new list is open, is tried on the held
-  lists, and is dropped (`heldlist.js` + `homeheld.js`). It works
-  in every browser for the 30 days, however many times it's needed. Another
+  lists, and is dropped (`heldlist.js` + `homeheld.js`, `HeldList.swift`). It works
+  on every surface for the 30 days, however many times it's needed. Another
   account's passkey finds no entry, and home hands an account only its own lists.
 - **The new list is never replaced.** Spaces are added to the newest saved copy, over
   the version it was read from, up to five tries. A space already there with
   its key keeps its new membership, and one removed since stays removed. One that is
   there without a key (only its address) gets the old key, and keeps its name, star,
-  archive and place: the rule in `savedmerge.js`, because home deletes the old list.
-  Every way into the new list stays as it was.
+  archive and place: the rule in `savedmerge.js` (`HeldList.swift` has the same one),
+  because home deletes the old list. Every way into the new list stays as it was.
 - 🤖 **Combining accounts keeps it going.** The merge hands the other account's held
   lists to the one that stays (`merge.go`). The date that says to look for them was
   inside the other account's list, so the page writes it into the list that stays

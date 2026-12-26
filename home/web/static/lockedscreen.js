@@ -1,8 +1,7 @@
 // 🤖 lockedscreen.js: what a locked browser shows (mockup 11), as pure
 // functions. One message, one button, one quiet link; everything else is in the
 // sheet behind the link (homelockedout.js). homedevices.js paints it. The apps
-// follow the same rules in LChatCore's LockedScreen.swift (all but `tried`, so
-// far), and home/test/lockedscreen.test.mjs is LockedScreenTests.swift's twin.
+// follow the same rules in LChatCore's LockedScreen.swift, and home/test/lockedscreen.test.mjs is LockedScreenTests.swift's twin.
 import { lt } from "./lockoutcopy.js";
 
 // The button: retry | passkey | device | askAgain | phrase | codesMatch.

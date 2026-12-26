@@ -137,6 +137,7 @@ public enum HomeSync {
     /// doesn't hammer home.
     public static func pull(minInterval: TimeInterval = 20) async -> HomeVault.Contents? {
         guard var session = HomeSessionStore.load(), var dek = session.dek else { return nil }
+        await HeldList.look() // 🤖 an old list, after a fresh start: once per key used here
         if let last = lastPull, Date().timeIntervalSince(last) < minInterval { return nil }
         lastPull = Date()
         guard let fetch = try? await HomeClient().fetchBlob(token: session.token) else { return nil }

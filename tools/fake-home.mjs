@@ -15,14 +15,19 @@
 //            no       …and says no
 //            offline  every call is cut off
 //            ended    home no longer knows this sign-in
+//   "signs" is a phone that opens its list (KEY), with a saved key that only
+//   signs in: "Fix this" in Ways to unlock. Its saves are kept, until /test/end.
+//            nosave   the first save of that key's entry is cut off
+//   "fresh" started fresh: the list has Book club, the phrase opens it, and the old
+//   one, with The Commons, is held under the made-up saved key. Kept like "signs".
 //
 // The other half: a phone signed in as "both.wait" and holding KEY can let a
 // device in, and a test plays that device:
 //   POST /test/ask      asks. ?slow: its code waits for /test/answer.
 //                       ?wrong: it isn't the device it said it was.
 //   POST /test/answer   the slow one's code is ready
-//   POST /test/end      every request runs out
-//   POST /test/list     the lists of "one" and "many" are as they started
+//   POST /test/end      every request runs out, and every list is as it started
+//   POST /test/list     every list is as it started
 //
 // Given an lchat binary, there's a real space too, with Sam in it:
 //   POST /test/space          a new one. Answers with Sam's key to it, as the
@@ -31,30 +36,44 @@
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { commitFor, newApprovalKeys, openHandover, sealLabel, wrapForNewDevice } from "../home/web/static/approvals.js";
-import { exportDEK, importDEK, sealBlob } from "../home/web/static/crypto.js";
+import { exportDEK, importDEK, kekFromPRF, sealBlob, unpackBlob, wrapDEK } from "../home/web/static/crypto.js";
 import { derivePhrase, wrapDEKForPhrase } from "../home/web/static/phrase.js";
 import { testSpace } from "./test-space.mjs";
 
 export const PHRASE = "correct-horse-battery-staple-orbit-velvet-lantern";
 export const KEY = "A".repeat(43); // 32 zero bytes: a made-up account's
 export const SPACES = ["Choir", "Rowing", "Book club"];
-const KEY_ID = "credAAAAAAAAAAAAAAAA", DEVICE = "device/" + "A".repeat(22);
+const KEY_ID = "credAAAAAAAAAAAAAAAA", SIGNS_ONLY = "credBBBBBBBBBBBBBBBB", DEVICE = "device/" + "A".repeat(22);
 
 export async function fakeHome(port = 0, lchat = "") {
   const dek = await importDEK(KEY);
   const kek = (await derivePhrase(PHRASE)).kek;
-  const wrap = { [KEY_ID]: "x", [DEVICE]: "x", "phrase/v1": await wrapDEKForPhrase(dek, kek) };
-  const has = { key: [KEY_ID, "phrase/v1", DEVICE], both: ["phrase/v1", DEVICE], device: [DEVICE], phrase: ["phrase/v1"], unread: [DEVICE] };
-  // What a space in the list looks like: a key that isn't the one on the device.
-  const servers = SPACES.map((name) => ({ url: `https://${name.toLowerCase().replace(" ", "-")}.invalid`, name,
-    credentials: { token: "list-token", userPub: "list-pub", userPriv: "list-priv", name: "Sam" } }));
-  const holds = { one: servers.slice(0, 1), many: servers }, saved = {};
+  // The passkey's key was made somewhere it answers differently: a made-up
+  // passkey signing in here (LCHAT_TEST_PASSKEY) finds it doesn't open.
+  const elsewhere = await wrapDEK(dek, await kekFromPRF(new Uint8Array(32).fill(7)));
+  const wrap = { [KEY_ID]: elsewhere, [DEVICE]: "x", "phrase/v1": await wrapDEKForPhrase(dek, kek) };
+  const has = { key: [KEY_ID, "phrase/v1", DEVICE], both: ["phrase/v1", DEVICE], device: [DEVICE], phrase: ["phrase/v1"], unread: [DEVICE], signs: [DEVICE], fresh: ["phrase/v1", DEVICE] };
   has.one = has.many = has.away = has.key;
+  // What a space in the list looks like: a key that isn't the one on the device.
+  const listed = (name) => ({ url: `https://${name.toLowerCase().replace(" ", "-")}.invalid`, name,
+    credentials: { token: "list-token", userPub: "list-pub", userPriv: "list-priv", name: "Sam" } });
+  const servers = SPACES.map(listed);
+  const oldKey = await importDEK("B".repeat(43));
+  const old = await sealBlob({ v: 1, servers: [listed("The Commons")] }, oldKey, { [KEY_ID]: await wrapDEK(oldKey, await kekFromPRF(new Uint8Array(32))) });
+  // The lists that keep what's saved to them, as they start. One each, except
+  // that every "signs" or "fresh" token has its own.
+  const holds = {
+    one: () => ({ v: 1, servers: servers.slice(0, 1) }),
+    many: () => ({ v: 1, servers }),
+    signs: () => ({ v: 1, servers: [], devices: { [DEVICE.slice(7)]: { label: "Eleven on iPad", added: Date.UTC(2026, 11, 1) } }, methods: { ["passkey/" + KEY_ID]: { label: "1Password" } } }),
+    fresh: () => ({ v: 1, servers: [listed("Book club")], fresh: { at: Date.now() - 1000 } }),
+  };
+  const saved = new Map(); // -> { bytes, version, cut }
   let space;
   const samsList = () => {
     const { origin: url, groupName: name, deviceToken: token, userPub, userPriv, screenName } = space.instance();
-    holds.away = [{ url, name, credentials: { token, userPub, userPriv, name: screenName } }];
-    delete saved.away;
+    holds.away = () => ({ v: 1, servers: [{ url, name, credentials: { token, userPub, userPriv, name: screenName } }] });
+    saved.delete("away");
   };
   const requests = new Map(), asks = new Map();
   let asked = 0;
@@ -71,7 +90,7 @@ export async function fakeHome(port = 0, lchat = "") {
       return send(200, {});
     }
     if (path === "/test/answer") { for (const a of asks.values()) a.slow = false; return send(200, {}); }
-    if (path === "/test/list") { for (const k in saved) delete saved[k]; return send(200, {}); }
+    if (path === "/test/list") { saved.clear(); return send(200, {}); }
     if (path === "/test/space" && lchat) {
       space?.close();
       space = await testSpace(lchat);
@@ -83,17 +102,24 @@ export async function fakeHome(port = 0, lchat = "") {
       samsList();
       return send(200, {});
     }
-    if (path === "/test/end") { asks.clear(); return send(200, {}); }
+    if (path === "/test/end") { asks.clear(); saved.clear(); return send(200, {}); }
     if (path === "/api/features") return send(200, {});
     if (!has[account]) return send(404, {});
     if (answer === "offline") return req.socket.destroy();
     if (answer === "ended") return send(401, { error: "no such session" });
+    if (path === "/api/blob/held") return send(200, { held: account === "fresh" ? [{ blob: Buffer.from(old).toString("base64url") }] : [] });
     if (path === "/api/blob" && holds[account]) {
-      const at = (saved[account] ||= { version: 1, bytes: Buffer.from(await sealBlob({ v: 1, servers: holds[account] }, dek, Object.fromEntries(has[account].map((k) => [k, wrap[k]])))) });
+      const which = account === "signs" || account === "fresh" ? account + "." + answer : account;
+      if (!saved.has(which)) {
+        const keys = Object.fromEntries(has[account].map((k) => [k, wrap[k]]));
+        saved.set(which, { version: 1, bytes: Buffer.from(await sealBlob(holds[account](), dek, keys)), cut: answer === "nosave" });
+      }
+      const at = saved.get(which);
       if (req.method === "GET") return send(200, at.bytes, { ETag: `"${at.version}"` });
       if (req.headers["if-match"] !== `"${at.version}"`) return send(409, {});
-      at.bytes = body;
-      return send(200, { version: ++at.version });
+      if (at.cut && unpackBlob(body).keys[KEY_ID]) { at.cut = false; return req.socket.destroy(); }
+      Object.assign(at, { bytes: body, version: at.version + 1 });
+      return send(200, { version: String(at.version) });
     }
     if (path === "/api/blob" && req.method === "GET") {
       const keys = Object.fromEntries(has[account].map((k) => [k, wrap[k]]));
@@ -103,7 +129,8 @@ export async function fakeHome(port = 0, lchat = "") {
       if (account === "unread") return send(500, {});
       const rows = [{ kind: "siwa", id: "apple" }];
       if (has[account].includes("phrase/v1")) rows.push({ kind: "phrase", id: "phrase" });
-      if (has[account].includes(KEY_ID)) rows.push({ kind: "passkey", id: KEY_ID });
+      if (has[account].includes(KEY_ID) || account === "signs" || account === "fresh") rows.push({ kind: "passkey", id: KEY_ID });
+      if (account === "both") rows.push({ kind: "passkey", id: SIGNS_ONLY });
       return send(200, { account: "K7Q2-9FMX", anchors: rows });
     }
     if (path === "/api/approvals" && req.method === "POST") {

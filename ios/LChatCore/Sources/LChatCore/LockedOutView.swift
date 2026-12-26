@@ -54,7 +54,9 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
         if ways.opens {
             group("ways.unlock") {
                 if ways.phrase { row("out.phrase", "character.textbox") { pick(.phrase) } }
-                if ways.passkey { row("out.key", "key.fill") { pick(.passkey) } }
+                if ways.passkey {
+                    row("out.key", "key.fill", sub: look.ways.tried ? "out.key.tried" : "out.key.sub") { pick(.passkey) }
+                }
                 if ways.device {
                     Button { pick(.device) } label: {
                         rowLabel(HomeApprovalCopy.startButton, icon: "laptopcomputer.and.iphone")
@@ -110,8 +112,8 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
         .padding(.top, 4)
     }
 
-    private func row(_ id: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { rowLabel(LockoutCopy.t(id), LockoutCopy.t(id + ".sub"), icon: icon) }
+    private func row(_ id: String, _ icon: String, sub: String? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) { rowLabel(LockoutCopy.t(id), LockoutCopy.t(sub ?? id + ".sub"), icon: icon) }
             .buttonStyle(.plain)
     }
 
@@ -163,6 +165,7 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
                 .accessibilityElement(children: .combine)
             }
         }
+        if look.ways.tried { warning("fresh.key") }
         if look.ways.lost { warning("fresh.lost") }
         warning("fresh.note")
         VStack(spacing: 10) {
