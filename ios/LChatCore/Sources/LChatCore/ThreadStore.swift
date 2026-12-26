@@ -1490,7 +1490,7 @@ public final class ThreadStore: ObservableObject {
     // and self-join — requires the instance key to have reached this device.
     public func createChat(memberIDs others: [String], groupName: String?,
                            group: Bool = false, apps: [String] = [],
-                           openGroup: Bool = false) async -> String? {
+                           openGroup: Bool = false, keys: [String: String] = [:]) async -> String? {
         guard let api, !myUserId.isEmpty else {
             loadError = "Couldn't determine your identity yet — try again in a moment."
             return nil
@@ -1503,7 +1503,7 @@ public final class ThreadStore: ObservableObject {
         ids.insert(myUserId)
 
         // Public keys for everyone in the thread (ourselves from the instance keypair).
-        var pubs = [myUserId: instance.userPub]
+        var pubs = keys.merging([myUserId: instance.userPub]) { $1 }
         for e in roster where ids.contains(e.user_id) { pubs[e.user_id] = e.public_key }
         guard ids.allSatisfy({ pubs[$0] != nil }) else {
             loadError = "Couldn't find a key for everyone selected."
@@ -1766,9 +1766,9 @@ public final class ThreadStore: ObservableObject {
     private func loadInviteBinds() -> [String: String] {
         (UserDefaults.standard.dictionary(forKey: inviteBindsKey) as? [String: String]) ?? [:]
     }
-    private func rememberInviteBindKey(uid: String, bindKey: String) {
+    func rememberInviteBindKey(uid: String, bindKey: String) {
         var m = loadInviteBinds()
-        m[uid] = bindKey
+        m[uid] = InviteCrypto.bindKeys(m[uid], adding: bindKey) // sent again: any of the links may be the one used
         UserDefaults.standard.set(m, forKey: inviteBindsKey)
     }
     private func verifyInviteBindings() {
@@ -1781,7 +1781,7 @@ public final class ThreadStore: ObservableObject {
             next[uid] = bindKey // keep + re-check every load
             if e.public_key.isEmpty { continue } // not keyed yet
             guard let mac = e.bind_mac, !mac.isEmpty else { continue } // pre-KT: unverifiable, not a failure
-            if !InviteCrypto.verifyBindMac(bindKeyB64: bindKey, pubB64: e.public_key, macB64: mac) {
+            if !InviteCrypto.verifyBindMac(anyOf: bindKey, pubB64: e.public_key, macB64: mac) {
                 monitor.recordAlert(kind: "key-substitution", key: uidToAlertKey(uid))
             }
         }

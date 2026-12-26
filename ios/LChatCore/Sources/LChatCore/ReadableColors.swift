@@ -47,12 +47,18 @@ public enum ReadableColor {
     public static let accentText = dynamic { dark, _ in
         system(.accent).toward(dark ? .white : .black, until: 4.6, against: dark ? darkButton : lightButton)
     }
+    /// Red text: something that can't be undone.
+    public static let danger = dynamic { dark, _ in
+        system(.red).toward(dark ? .white : .black, until: 4.6, against: dark ? darkButton : lightPage)
+    }
     /// The accent behind white text.
     public static let accentFill = dynamic { _, _ in system(.accent).toward(.black, until: 4.6, against: .white) }
 
     /// The least helpful things accent text sits on: the iPhone's grey button,
     /// on a white page and on a dark sheet. (The Mac's is nearer the page.)
     static let lightButton = Shade(233 / 255, 233 / 255, 235 / 255), darkButton = Shade(57 / 255, 57 / 255, 61 / 255)
+    /// Behind a grouped list.
+    static let lightPage = Shade(242 / 255, 242 / 255, 247 / 255)
 
     /// One sRGB colour, and the WCAG sums on it.
     struct Shade: Equatable {
@@ -77,7 +83,7 @@ public enum ReadableColor {
         }
     }
 
-    private enum System { case secondary, accent }
+    private enum System { case secondary, accent, red }
 
     #if canImport(UIKit)
     private static func dynamic(_ pick: @escaping @Sendable (_ dark: Bool, _ contrast: Bool) -> Shade) -> Color {
@@ -88,7 +94,7 @@ public enum ReadableColor {
         })
     }
     private static func system(_ which: System) -> Shade {
-        let color = (which == .accent ? UIColor(Color.accentColor) : .secondaryLabel).resolvedColor(with: .current)
+        let color = (which == .accent ? UIColor(Color.accentColor) : which == .red ? .systemRed : .secondaryLabel).resolvedColor(with: .current)
         var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 1)
         color.getRed(&r, green: &g, blue: &b, alpha: &a)
         return Shade(r, g, b, a)
@@ -106,7 +112,7 @@ public enum ReadableColor {
         })
     }
     private static func system(_ which: System) -> Shade {
-        guard let c = (which == .accent ? NSColor.controlAccentColor : .secondaryLabelColor).usingColorSpace(.sRGB) else { return .black }
+        guard let c = (which == .accent ? NSColor.controlAccentColor : which == .red ? .systemRed : .secondaryLabelColor).usingColorSpace(.sRGB) else { return .black }
         return Shade(c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent)
     }
     #endif

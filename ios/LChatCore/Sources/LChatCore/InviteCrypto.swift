@@ -57,6 +57,18 @@ public enum InviteCrypto {
         return Data(mac).base64urlEncodedString()
     }
 
+    /// The same for an invite that was sent again: its keys, with a comma
+    /// between them. Every link sent still works, so any of them will do.
+    static func verifyBindMac(anyOf bindKeysB64: String, pubB64: String, macB64: String) -> Bool {
+        bindKeysB64.split(separator: ",").contains { verifyBindMac(bindKeyB64: String($0), pubB64: pubB64, macB64: macB64) }
+    }
+
+    /// A person's keys with this link's added: the last ten, as on the web
+    /// (invitebinds.js).
+    static func bindKeys(_ kept: String?, adding key: String) -> String {
+        ((kept ?? "").split(separator: ",").map(String.init).filter { $0 != key } + [key]).suffix(10).joined(separator: ",")
+    }
+
     /// Verify a bind-MAC — false (never throws) on any malformed input.
     public static func verifyBindMac(bindKeyB64: String, pubB64: String, macB64: String) -> Bool {
         guard !bindKeyB64.isEmpty, !pubB64.isEmpty, !macB64.isEmpty,

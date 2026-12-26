@@ -1,0 +1,207 @@
+import XCTest
+
+// 🤖 Admin in the real app, over a real space: what's waiting, everyone here,
+// and what an admin does on one person's page. Run through `./tools/dev test
+// admin`, which starts the space (tools/admin-space.mjs); without it this skips.
+@MainActor final class AdminUITests: XCTestCase {
+    private let app = XCUIApplication()
+    private var space: String { ProcessInfo.processInfo.environment["ADMIN_SPACE"] ?? "" }
+    private var look: String { ProcessInfo.processInfo.environment["LOOK"] ?? "light" }
+
+    func testAnAdminSeesToTheirSpace() async throws {
+        continueAfterFailure = false
+        try XCTSkipIf(space.isEmpty, "Run ./tools/dev test admin.")
+        app.launchEnvironment = ["LCHAT_DEV_JOIN": try await get("/link"), "LCHAT_HOME_BASE": space]
+        if look == "dark" { app.launchEnvironment["LCHAT_TEST_DARK"] = "1" }
+        if look == "largest" { app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        app.launch()
+
+        openSpace()
+        app.buttons["New chat"].firstMatch.tap()
+        press("Admin")
+
+        // What's waiting, and the topics.
+        see("2 reports")
+        see("About Finn")
+        see("2 people asking to join")
+        see("Grace and Hugo")
+        try check("home")
+        press("People")
+
+        // Everyone, and a search.
+        see("Named in 2 reports")
+        try check("people")
+        scrollTo("Isla")
+        see("Invited 3 days ago")
+        app.swipeDown()
+        app.swipeDown()
+        let search = app.searchFields["Search people"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("nobody")
+        see("No one here has that name.")
+        search.buttons.firstMatch.tap()
+        search.typeText("dara")
+        XCTAssertTrue(app.buttons.matching(starts("Finn")).firstMatch.waitForNonExistence(timeout: 5))
+        press("Dara")
+
+        // Making an admin, once it's been asked about.
+        press("Make an admin")
+        see("Make Dara an admin?")
+        try check("make", audit: false)
+        choose("Cancel")
+        press("Make an admin")
+        choose("Make an admin")
+        see("Dara is an admin now.")
+        try await db("SELECT role FROM users WHERE id IN (SELECT reporter_id FROM reports) ORDER BY role", "admin\nmember")
+        back()
+        clearSearch()
+
+        // Removing someone, who then isn't in the list.
+        press("Finn")
+        see("Invited by Ben")
+        see("Sopranos")
+        try check("person")
+        press("Remove and ban")
+        see("They could still come back as a new person")
+        try check("ban", audit: false)
+        choose("Remove and ban")
+        XCTAssertTrue(app.buttons.matching(starts("Finn")).firstMatch.waitForNonExistence(timeout: 15))
+        see("Aoife")
+        try await db("SELECT count(*) FROM bans", "1")
+
+        // An invite nobody has used: a new link, then none.
+        scrollTo("Isla")
+        press("Isla")
+        see("Hasn’t joined yet.")
+        press("Resend link")
+        XCTAssertTrue(app.buttons["Copy link"].waitForExistence(timeout: 10))
+        try check("invited")
+        press("Cancel this invite")
+        choose("Cancel this invite")
+        XCTAssertTrue(app.buttons.matching(starts("Isla")).firstMatch.waitForNonExistence(timeout: 15))
+
+        // Somebody this admin shares no chat with.
+        app.swipeDown()
+        press("Chidi")
+        press("Message")
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 10))
+        try await db("SELECT count(*) FROM threads WHERE kind = 'dm'", "1")
+
+        // The same two on someone's card, from their chat and from a group's.
+        let people = try await get("/sql?q=SELECT%20count(*)%20FROM%20users")
+        app.buttons.matching(starts("Chidi")).firstMatch.tap()
+        try card("card", press: "Remove from the space")
+        try await db("SELECT count(*) + 1 FROM users", people)
+        try await db("SELECT count(*) FROM bans", "1")
+
+        app.terminate()
+        app.launchEnvironment["LCHAT_DEV_JOIN"] = nil
+        app.launch()
+        openSpace()
+        app.staticTexts["Rehearsals"].firstMatch.tap()
+        let members = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Rehearsals' AND label CONTAINS 'member'")).firstMatch
+        XCTAssertTrue(members.waitForExistence(timeout: 10))
+        members.tap()
+        app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Ben'")).firstMatch.tap()
+        try card("card-member", press: "Remove and ban")
+        try await db("SELECT count(*) + 2 FROM users", people)
+        try await db("SELECT count(*) FROM bans", "2")
+    }
+
+    private func openSpace() {
+        let row = app.staticTexts.matching(NSPredicate(format: "label IN {'Harbour Choir', 'Unnamed space'}")).firstMatch
+        // In the largest text it's below the fold.
+        for _ in 0..<20 where !(row.waitForExistence(timeout: 2) && row.isHittable) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(row.isHittable, "never joined")
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Rehearsals"].waitForExistence(timeout: 20))
+    }
+
+    /// Someone's card is up: down to that button, and through its question.
+    private func card(_ name: String, press label: String) throws {
+        XCTAssertTrue(app.buttons["Close profile"].waitForExistence(timeout: 10))
+        try check(name)
+        press(label)
+        try check(name + "-ask", audit: false)
+        choose(label)
+        XCTAssertTrue(app.buttons["Close profile"].waitForNonExistence(timeout: 15), "the card is still up")
+    }
+
+    private func starts(_ label: String) -> NSPredicate { NSPredicate(format: "label BEGINSWITH %@", label) }
+
+    private func see(_ text: String, line: UInt = #line) {
+        let found = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        XCTAssertTrue(look(for: { found.exists }), "never saw “\(text)”", line: line)
+    }
+
+    /// The first on this page that can be pressed, after scrolling to it.
+    private func press(_ label: String, line: UInt = #line) {
+        scrollTo(label, line: line)
+        app.buttons.matching(starts(label)).allElementsBoundByIndex.last(where: clear)?.tap()
+    }
+
+    /// Its middle isn't under the bar at the top or the search field.
+    private func clear(_ b: XCUIElement) -> Bool {
+        b.isHittable && (b.frame.height < 60 || (b.frame.midY > 120 && b.frame.midY < app.frame.height - 110))
+    }
+
+    private func scrollTo(_ label: String, line: UInt = #line) {
+        let b = app.buttons.matching(starts(label))
+        XCTAssertTrue(look(for: { b.allElementsBoundByIndex.contains(where: clear) }), "couldn't reach “\(label)”", line: line)
+    }
+
+    /// Waits for it, then looks further down the page, and back up. A list only
+    /// has the rows that are on screen.
+    private func look(for there: () -> Bool) -> Bool {
+        for _ in 0..<16 { if there() { return true }; Thread.sleep(forTimeInterval: 0.5) }
+        for _ in 0..<10 { app.swipeUp(velocity: .slow); if there() { return true } }
+        for _ in 0..<20 { app.swipeDown(velocity: .slow); if there() { return true } }
+        return false
+    }
+
+    /// An answer to the question that's up.
+    private func choose(_ label: String, line: UInt = #line) {
+        let sheet = app.sheets.firstMatch.exists ? app.sheets.firstMatch : app.alerts.firstMatch
+        let b = sheet.exists ? sheet.buttons[label] : app.buttons.matching(NSPredicate(format: "label == %@", label)).allElementsBoundByIndex.last!
+        XCTAssertTrue(b.waitForExistence(timeout: 5), "no answer “\(label)”", line: line)
+        b.tap()
+    }
+
+    private func back() { app.navigationBars.buttons.firstMatch.tap() }
+
+    private func clearSearch() {
+        let search = app.searchFields["Search people"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        if search.buttons.firstMatch.waitForExistence(timeout: 3) { search.buttons.firstMatch.tap() }
+        let close = app.buttons.matching(NSPredicate(format: "label IN[c] {'close', 'cancel'}")).firstMatch
+        if close.waitForExistence(timeout: 3) { close.tap() }
+    }
+
+    private func check(_ name: String, audit: Bool = true) throws {
+        Thread.sleep(forTimeInterval: 0.6)
+        if let dir = ProcessInfo.processInfo.environment["SHOTS"] {
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appending(path: "admin-\(name)-\(look).png"))
+        }
+        guard audit else { return }
+        try app.performAccessibilityAudit(for: [.textClipped, .sufficientElementDescription, .trait, .elementDetection, .contrast, .hitRegion]) { issue in
+            print("AUDIT \(name) \(self.look): \(issue.compactDescription) \(issue.element?.label ?? "")")
+            return true
+        }
+    }
+
+    private func get(_ path: String) async throws -> String {
+        String(decoding: try await URLSession.shared.data(from: URL(string: space + path)!).0, as: UTF8.self)
+    }
+
+    private func db(_ q: String, _ want: String, line: UInt = #line) async throws {
+        var got = ""
+        for _ in 0..<20 {
+            got = try await get("/sql?q=" + q.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
+            if got == want { return }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTAssertEqual(got, want, line: line)
+    }
+}

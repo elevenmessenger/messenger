@@ -64,11 +64,11 @@ final class AppState: ObservableObject {
            let token = ProcessInfo.processInfo.environment["LCHAT_TEST_HOME_TOKEN"], !token.isEmpty {
             let key = (ProcessInfo.processInfo.environment["LCHAT_TEST_HOME_KEY"]).flatMap { Data(base64urlEncoded: $0) }
             HomeSessionStore.save(key.map { HomeSession(token: token, credentialID: "x", dek: .init(data: $0)) } ?? HomeSession(token: token))
-            // A UI test can't turn the simulator dark from inside (it hangs).
-            if ProcessInfo.processInfo.environment["LCHAT_TEST_DARK"] != nil {
-                NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main) { n in
-                    MainActor.assumeIsolated { (n.object as? UIWindow)?.overrideUserInterfaceStyle = .dark }
-                }
+        }
+        // A UI test can't turn the simulator dark from inside (it hangs).
+        if ProcessInfo.processInfo.environment["LCHAT_TEST_DARK"] != nil {
+            NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main) { n in
+                MainActor.assumeIsolated { (n.object as? UIWindow)?.overrideUserInterfaceStyle = .dark }
             }
         }
         // The sim rig's door (LChatUITests, 2026-07-21): a dev-server join
@@ -377,6 +377,7 @@ final class NavModel: ObservableObject {
 enum Route: Hashable {
     case chats
     case thread(String)
+    case admin(AdminPlace) // 🤖 a page of the space's Admin (AdminScreen.swift)
     case spaceApp(String) // a space-wide app's full-pane surface (docs/native-apps.md phase 4)
 }
 
@@ -452,6 +453,12 @@ struct RootView: View {
                 case .thread(let id):
                     if let store = nav.store {
                         ThreadDestination(store: store, id: id, path: $path)
+                    } else {
+                        ProgressView()
+                    }
+                case .admin(let place):
+                    if let store = nav.store {
+                        AdminScreen(store: store, place: place, path: $path)
                     } else {
                         ProgressView()
                     }
