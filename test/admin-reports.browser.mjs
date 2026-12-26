@@ -137,6 +137,7 @@ const cases = {
     await again("Other words.");
     await until("told again", () => page.locator(".adminask-problem").innerText(), (t) => t === FAIL);
     await load("#admin/reports/" + id);
+    await at(page, "Sol Kerr: spam"); // open before the route is lifted: a request still held when it goes may never be answered
     await page.unroute("**/api/admin/warn");
     await again("Other words still.");
     await until("closed", () => focused(page), (t) => t === WARNED);
@@ -271,6 +272,7 @@ const cases = {
       if (action === "demoted") {
         sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-f','Tenors',1); INSERT INTO user_tiers(tier_id,user_id,created_at) VALUES('lvl-f','${about.id}',1);`);
         await who.load("#admin/reports/" + id);
+        await at(page, called + ": spam");
       }
       await page.route("**/resolve", (r) => r.abort());
       await button(page, press).click();
@@ -292,6 +294,7 @@ const cases = {
     const who = await filed("Gil Hart", "again"), { page, about, report: id } = who, held = () => db(`SELECT count(*) FROM user_tiers WHERE user_id='${about.id}'`);
     for (const n of ["Reds", "Blues"]) sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-${n}','${n}',1); INSERT INTO user_tiers(tier_id,user_id,created_at) VALUES('lvl-${n}','${about.id}',1);`);
     await who.load("#admin/reports/" + id);
+    await at(page, "Gil Hart: spam");
     await page.route("**/resolve", (r) => r.abort());
     const off = async (n) => {
       await button(page, "Remove an access level…").click();
