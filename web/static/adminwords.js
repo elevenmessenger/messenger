@@ -45,7 +45,8 @@ export function invitedAgo(ts, now = Date.now()) {
   const n = daysAgo(ts, now);
   return n === 0 ? "Invited today" : n === 1 ? "Invited yesterday" : `Invited ${n.toLocaleString()} days ago`;
 }
-export const notJoined = (ts, now) => invitedAgo(ts, now) + ". Hasn’t joined yet.";
+// notJoined is the line under the name on an unused invite.
+export const notJoined = (p, now) => invitedAgo(p.created_at, now) + ". Hasn’t joined yet." + (p.joins_as_admin ? " They’ll be an admin when they join." : "");
 
 // how someone got in: the link's own name, or who invited them. Empty when
 // the space doesn't know.
@@ -78,6 +79,9 @@ export const REMOVE_SUB = "They can come back with a new invite.";
 export const BAN = "Remove and ban";
 export const BAN_SUB = "The key they use now won’t work on any invite.";
 export const CANCEL = "Cancel this invite";
+export const REMOVE_FAILED = "They couldn’t be removed. Try again.";
+export const BAN_FAILED = "They couldn’t be banned. Try again.";
+export const CANCEL_FAILED = "The invite couldn’t be cancelled. Try again.";
 export const LAST = "A space needs at least one admin. Make someone else an admin first.";
 export const NOT_JOINED = "They can be made an admin once they’ve joined.";
 export const FAILED = "That couldn’t be changed. Try again.";

@@ -375,6 +375,9 @@ Frontend module layout:
   chat, or a part that's missing), and the check for a newer version. The waiting
   is inline in `web/pages/index.html`, for when no script arrived. Browser suite:
   `test/dropped.browser.mjs`.
+- 🤖 `removeperson.js` — removing or banning someone from their profile card or
+  the ⋮ menu of a chat with them, in the words of Admin's People page
+  (`adminwords.js`). Browser suite: `test/remove-person.browser.mjs`.
 - 🤖 `deeplinks.js` — what the address or a tapped notification asked for (a chat,
   a link to a message, a release note), and going there.
 - 🤖 `adminnotes.js` — release notes posted into Admin's Chat view: which, and only

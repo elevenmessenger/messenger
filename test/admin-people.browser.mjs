@@ -140,6 +140,17 @@ const cases = {
     await button(page, "Make an admin").click();
     await until("told", () => focused(page), (t) => t === "That couldn’t be changed. Try again.");
     assert.equal(await button(page, "Make an admin").count(), 1, "and can be tried again");
+    for (const [what, path, words] of [["Remove from the space", "remove", "They couldn’t be removed. Try again."], ["Remove and ban", "ban", "They couldn’t be banned. Try again."]]) {
+      await page.route("**/api/admin/users/*/" + path, (r) => r.abort());
+      await button(page, what).click();
+      await button(page, what).click();
+      await until("told", () => focused(page), (t) => t === words);
+    }
+    const { user_id } = await invite(who);
+    await who.load("#admin/people/" + user_id);
+    await button(page, "Cancel this invite").click();
+    await button(page, "Cancel this invite").click();
+    await until("told", () => focused(page), (t) => t === "The invite couldn’t be cancelled. Try again.");
   },
   "an invite nobody has used": async () => {
     const who = await boss([]), { page } = who;
@@ -149,7 +160,7 @@ const cases = {
     await until("it's listed", () => page.locator(`.adminrow[data-key="#admin/people/${user_id}"]`).count());
     await page.locator(`.adminrow[data-key="#admin/people/${user_id}"]`).click();
     await at(page, "Pending invite");
-    await says(page, "Invited today. Hasn’t joined yet.");
+    await says(page, "Invited today. Hasn’t joined yet. They’ll be an admin when they join.");
     await button(page, "Resend link").click();
     await until("the link", () => page.locator(".sheet h2", { hasText: "Invite" }).isVisible());
     assert.equal(await page.locator(".sheet canvas").count(), 1);
