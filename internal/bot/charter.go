@@ -12,11 +12,11 @@ package bot
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"regexp"
 	"time"
 
+	"lchat/internal/client"
 	"lchat/internal/e2ee"
 )
 
@@ -231,14 +231,14 @@ func (r *Runtime) putCharter(id string, c *Charter, instKey []byte) error {
 
 // deleteCharter removes a stored charter.
 func (r *Runtime) deleteCharter(id string) error {
-	return r.del("/api/member-bots/" + id + "?token=" + url.QueryEscape(r.Session.Token))
+	return r.del("/api/member-bots/" + id + "?" + client.TokenHere)
 }
 
 // nudgeInstanceKey asks online instance-key holders to wrap the key to anyone
 // missing it (this bot included) — the same nudge a keyless browser sends.
 // Best-effort: the grant lands whenever a holder's tab answers.
 func (r *Runtime) nudgeInstanceKey() {
-	_ = r.post("/api/instance-key/nudge?token="+url.QueryEscape(r.Session.Token), map[string]any{}, nil)
+	_ = r.post("/api/instance-key/nudge?"+client.TokenHere, map[string]any{}, nil)
 }
 
 // charterNames returns the set of taken bot slugs, for uniqueAppName-style

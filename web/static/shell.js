@@ -24,7 +24,6 @@ import {
   randomSecret,
   deriveInvite,
   bindMac,
-  verifyBindMac,
 } from "/static/crypto.js";
 import {
   shouldSend,
@@ -153,6 +152,7 @@ import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, feedLanding, scrollToMessage, repaintMentionsOf, activeThreadPane, threadListCount, openThreadList, MAX_CONVERT_IDS } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
+import { rememberInviteBindKey, verifyInviteBindings } from "/static/invitebinds.js";
 import { INVITER_HINT_KEY, readInviterHint, inviterHintTarget } from "/static/invitehint.js";
 import { updateRenameBanner } from "/static/renamebanner.js";
 import { existingDM, pickerApps, editGroup, showMembers, viewProfile, confirmRemoveFromSpace, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup, showNewChat, showMembership, showDiscover, showApps, createThread } from "/static/lazysurfaces.js";
@@ -1695,7 +1695,7 @@ async function applyRoster(r) {
   setCurrentUser(myUserId, session.name || "New member"); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
   applyInviterNameHint();
-  verifyInviteBindings(); // KT: check any invitees we hold bind keys for (#573)
+  checkInvitees(); // KT: check any invitees we hold bind keys for (#573)
 }
 
 // The joiner's first paint (#1436): their invite's sealed payload carried the
@@ -1718,74 +1718,15 @@ function applyInviterNameHint() {
   if (e) e.label = t.name;
 }
 
-// ---- key transparency: verify-before-wrap (advisory, #573) ----------------
-// The inviter is the one member who holds T for a joiner, so only they can
-// check the bind-MAC. We stash each invitee's bind key at invite time, and
-// once they've joined + published a key, confirm the roster key is the one
-// THEY published — not a substitute the server slipped in. Advisory by design
-// (Paul's call): a mismatch records an integrity alert (raising the banner),
-// never blocks a wrap. A verified binding is dropped (the key can't change —
-// setUserPublicKey never overwrites it). Absence of a bind-MAC (a pre-KT
-// member) is "unverified", not an alarm.
-// Only 1:1 single-use invites (inviteSomeone) stash a bind key: their T is
-// known to exactly the inviter + joiner, so the MAC is unforgeable. Reusable
-// admin/cohort invites share T among every link holder, so their bind-MAC
-// proves nothing — NEVER call rememberInviteBindKey for those.
-const INVITE_BINDS_KEY = "lchat_invite_binds";
-const INVITE_BINDS_MAX = 500;
-let bindUnverifiedCount = 0; // invited members keyed WITHOUT a MAC (rollout / downgrade); shown in /integrity
-function loadInviteBinds() {
-  try {
-    return JSON.parse(localStorage.getItem(INVITE_BINDS_KEY) || "{}") || {};
-  } catch {
-    return {};
-  }
-}
-function rememberInviteBindKey(uid, bindKey) {
-  if (!uid || !bindKey) return;
-  const m = loadInviteBinds();
-  m[uid] = bindKey;
-  localStorage.setItem(INVITE_BINDS_KEY, JSON.stringify(m));
-}
-async function verifyInviteBindings() {
-  const m = loadInviteBinds();
-  const uids = Object.keys(m);
-  if (!uids.length) return;
-  let unverified = 0;
-  const next = {}; // rebuilt so members who've LEFT the roster are pruned (bounded growth)
-  for (const uid of uids) {
-    const e = roster.find((x) => x.user_id === uid);
-    if (!e) continue; // member gone (removed) — drop the stale stash
-    // Keep the bind key as long as the member is present and re-verify on EVERY
-    // roster load, NOT once: a compromised server can substitute the key at any
-    // later wrap (a new group, a tier re-key), so a one-shot check would miss it.
-    next[uid] = m[uid];
-    if (!e.public_key) continue; // hasn't published a key yet — check next time
-    if (!e.bind_mac) {
-      // Keyed but no MAC. Benign during rollout (a pre-KT joiner), but for
-      // someone WE invited post-rollout it's a possible downgrade — surface it
-      // in /integrity (advisory), don't banner (rollout would be too noisy).
-      unverified++;
-      continue;
-    }
-    let ok = false;
-    try {
-      ok = await verifyBindMac(m[uid], e.public_key, e.bind_mac);
-    } catch {
-      continue;
-    }
-    if (!ok) {
-      integrity.recordAlert("key-substitution", uid);
-      renderIntegrityBanner();
-    }
-  }
-  // Hard backstop on growth (object keeps insertion order → drop the oldest).
-  const keep = Object.keys(next);
-  if (keep.length > INVITE_BINDS_MAX) {
-    for (const k of keep.slice(0, keep.length - INVITE_BINDS_MAX)) delete next[k];
-  }
-  bindUnverifiedCount = unverified;
-  localStorage.setItem(INVITE_BINDS_KEY, JSON.stringify(next));
+// Checks who we invited (invitebinds.js, #573). bindUnverifiedCount: invited
+// members keyed WITHOUT a MAC (rollout / downgrade); shown in /integrity.
+let bindUnverifiedCount = 0;
+async function checkInvitees() {
+  const unverified = await verifyInviteBindings(roster, async (uid, key, ok) => {
+    await integrity.keyChecked(uid, key, ok);
+    if (!ok) renderIntegrityBanner();
+  });
+  if (unverified !== null) bindUnverifiedCount = unverified;
 }
 
 // People's display names arrive encrypted under the instance key (label_blob).
@@ -7305,25 +7246,9 @@ function connectWS() {
       return;
     }
     if (msg.type === "tier_key_nudge") {
-      // A member of an access level we hold the key for needs their copy. Same
-      // rule as the instance-key nudge: never wrap to a key from a raw frame —
-      // refresh, then wrap only to the PUBLISHED key of a current level member.
-      const b64 = tierKeyB64[msg.tier_id];
-      if (b64 && msg.user_id) {
-        try {
-          await Promise.all([loadRoster(), loadTiers()]);
-          const target = roster.find((e) => e.user_id === msg.user_id && e.public_key);
-          const level = tiers.find((t) => t.id === msg.tier_id);
-          if (target && level && (level.members || []).includes(target.user_id)) {
-            const wrapped = await wrapThreadKey(b64, target.public_key);
-            await fetch(`/api/tiers/${encodeURIComponent(msg.tier_id)}/keys`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ token: session.token, grants: [{ user_id: target.user_id, wrapped }] }),
-            });
-          }
-        } catch {}
-      }
+      // Someone in a level needs its key. Never wrap to a key from a raw frame:
+      // read the levels again, which hands ours to every member without one.
+      if (tierKeyB64[msg.tier_id]) await loadTiers();
       return;
     }
     if (msg.type === "tier_key_granted" || msg.type === "tiers_changed") {
@@ -7839,7 +7764,7 @@ async function resendInvite(threadId) {
   const other = (t.members || []).find((uid) => uid !== myUserId);
   const name = publishedLabel(other); // rides in the link they open — never my private name for them
   const T = randomSecret();
-  const { id, wrapKey, claimHash } = await deriveInvite(T);
+  const { id, wrapKey, claimHash, bindKey } = await deriveInvite(T);
   // Same inviter-name hint as inviteSomeone (#1436) — a resent link's joiner
   // deserves the same first paint.
   const me = roster.find((e) => e.user_id === myUserId);
@@ -7853,6 +7778,7 @@ async function resendInvite(threadId) {
     })
   ).json();
   if (!r.ok) throw new Error("resend failed");
+  rememberInviteBindKey(other, bindKey); // beside the last link's, which still works
   inviteLinks[threadId] = inviteLink(name, T);
   return inviteLinks[threadId];
 }

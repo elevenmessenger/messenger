@@ -60,6 +60,8 @@ type User struct {
 	// InvitedBy is a member's id, JoinedVia the label of the join link they used.
 	InvitedBy string `json:"invited_by,omitempty"`
 	JoinedVia string `json:"joined_via,omitempty"`
+	// JoinsAsAdmin is true of an invite nobody has used that makes them an admin.
+	JoinsAsAdmin bool `json:"joins_as_admin,omitempty"`
 	// NamedIn counts every report about them, open or closed.
 	NamedIn int `json:"named_in,omitempty"`
 }
@@ -122,7 +124,8 @@ func (db *DB) listUsers() ([]User, error) {
 		  COALESCE(u.public_key, ''), COALESCE(u.label_blob, ''), COALESCE(u.avatar_blob, ''),
 		  COALESCE(u.invited_by, ''),
 		  COALESCE((SELECT l.label FROM join_links l WHERE l.id = u.joined_via), ''),
-		  (SELECT COUNT(*) FROM reports r WHERE r.reported_id = u.id)
+		  (SELECT COUNT(*) FROM reports r WHERE r.reported_id = u.id),
+		  EXISTS (SELECT 1 FROM key_invites k WHERE k.user_id = u.id AND k.used_at IS NULL AND k.grants_admin = 1)
 		FROM users u ORDER BY u.created_at DESC`, idleSince(now), joiningSince(), now.Unix())
 	if err != nil {
 		return nil, err
@@ -135,7 +138,7 @@ func (db *DB) listUsers() ([]User, error) {
 		var pending, pendingDM, isAgent int
 		var kind string
 		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Role, &u.Devices, &u.Joined, &joinedAt, &pending, &pendingDM, &kind,
-			&u.PublicKey, &u.LabelBlob, &u.Avatar, &u.InvitedBy, &u.JoinedVia, &u.NamedIn); err != nil {
+			&u.PublicKey, &u.LabelBlob, &u.Avatar, &u.InvitedBy, &u.JoinedVia, &u.NamedIn, &u.JoinsAsAdmin); err != nil {
 			return nil, err
 		}
 		if u.Joined {
@@ -145,6 +148,9 @@ func (db *DB) listUsers() ([]User, error) {
 			}
 			u.JoinedAt = &at
 		}
+		// An expired link counts, as the next one made for them gives the same. So
+		// does the role itself, left by a join that was cut short.
+		u.JoinsAsAdmin = !u.Joined && (u.JoinsAsAdmin || u.Role == "admin")
 		u.Pending = pending > 0
 		u.PendingDM = pendingDM > 0
 		u.IsAgent = isAgent != 0

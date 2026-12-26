@@ -4,7 +4,8 @@
 //
 //   go build -o /tmp/lchat ./cmd/lchat && node test/admin-press.browser.mjs /tmp/lchat
 import assert from "node:assert/strict";
-import { at, ENGINE, focused, hash, member, name, person, report, run, sleep, until } from "./adminbrowser.mjs";
+import { ADMIN, at, ENGINE, focused, hash, member, name, person, post, report, run, sleep, sql, until } from "./adminbrowser.mjs";
+import * as C from "../web/static/crypto.js";
 
 const row = (page, words) => page.locator(".adminpage-main .adminrow:visible", { hasText: words });
 const button = (page, words) => page.locator(".adminpage-main button:visible", { hasText: words });
@@ -67,6 +68,23 @@ const cases = {
     assert.equal(await page.locator(".adminask h2").count(), 1, "what was waiting isn't drawn over it");
     await page.keyboard.press("Escape");
     await until("there now", () => row(page, "Named in 1 report").count());
+  },
+  "a switch, with the space bar": async () => {
+    const { page } = await person({ at: "#admin/apps" });
+    await at(page, "Apps and bots");
+    const apps = page.locator('.adminpage [data-key="appsEnabled"]');
+    await until("on", () => apps.isChecked());
+    await apps.focus();
+    await page.keyboard.down(" ");
+    // Something new on this page: how many bots there are.
+    const inv = await C.deriveInvite(C.randomSecret());
+    await post("/api/admin/key-invites", { id: inv.id, wrapped: "", claim_hash: inv.claimHash, label: "Sunny", agent: true }, ADMIN);
+    await page.evaluate(async () => (await import("/static/shellverbs.js")).verbs.loadRoster());
+    await sleep(600);
+    await page.keyboard.up(" ");
+    await until("off", () => String(sql("SELECT value FROM config WHERE key='apps_enabled'")).trim(), (v) => v === "0");
+    await until("and shown", () => apps.isChecked(), (on) => !on);
+    await until("the bot too", () => row(page, "Bots").last().innerText(), (t) => t.includes("1"));
   },
   "released somewhere else": async () => {
     const { page, again, over } = await among("Petra Lund");

@@ -15,7 +15,7 @@ export const PARTS = {
   connect: ["connectui.js"],
   dnsimple: ["dnsimpleui.js"],
   github: ["githubui.js"],
-  groupactions: ["groupactions.js"],
+  groupactions: ["adminwords.js", "groupactions.js", "removeperson.js"],
   hubspot: ["hubspotui.js"],
   linear: ["linearui.js"],
   newchat: ["newchat.js"],

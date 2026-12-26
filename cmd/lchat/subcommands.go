@@ -79,6 +79,7 @@ var subcommands = []subcommand{
 	{"mesh-seed", "bulk-replicate every space from a peer box"},
 	{"admin-link", "print an instance's admin link"},
 	{"setup-invite", "mint an instance's one-time setup link"},
+	{"admin-invite", "the two halves of `ops spaceadmin`: make a link here (`new`), register it on the space (`add`)"},
 
 	// Local development.
 	{"try", "expose a local server at a real public origin"},
