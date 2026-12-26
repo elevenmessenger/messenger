@@ -45,8 +45,9 @@ export function invitedAgo(ts, now = Date.now()) {
   const n = daysAgo(ts, now);
   return n === 0 ? "Invited today" : n === 1 ? "Invited yesterday" : `Invited ${n.toLocaleString()} days ago`;
 }
-// notJoined is the line under the name on an unused invite.
-export const notJoined = (p, now) => invitedAgo(p.created_at, now) + ". Hasn’t joined yet." + (p.joins_as_admin ? " They’ll be an admin when they join." : "");
+export const notJoined = (ts, now) => invitedAgo(ts, now) + ". Hasn’t joined yet.";
+// waitingLine is what a person's page says about an invite nobody has used.
+export const waitingLine = (p, now) => notJoined(p.created_at, now) + (p.joins_as_admin ? " They’ll be an admin when they join." : "");
 
 // how someone got in: the link's own name, or who invited them. Empty when
 // the space doesn't know.

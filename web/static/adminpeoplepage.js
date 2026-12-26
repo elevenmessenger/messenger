@@ -126,7 +126,7 @@ export function personPage({ bridge, reload, leave, qrCanvas }) {
   const paint = () => {
     const p = find();
     if (!p || asking()) return; // never over a question that's being answered
-    const sub = p.joined ? W.cameBy(p) : W.notJoined(p);
+    const sub = p.joined ? W.cameBy(p) : W.waitingLine(p);
     who.replaceChildren(avatarFace(face(bridge, p), true), h("p", null, sub));
     repaint(acts, p.joined ? joined(p) : invited(p));
   };
