@@ -158,7 +158,7 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
             ForEach(1..<4) { n in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(n, format: .number).font(.callout.weight(.semibold)).monospacedDigit()
-                    Text(LockoutCopy.t("fresh.\(n)")).fixedSize(horizontal: false, vertical: true)
+                    Text(LockoutCopy.t("fresh.\(n)", ["device": HomeDeviceKey.deviceNoun])).fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
             }
