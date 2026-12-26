@@ -170,12 +170,12 @@ const cases = {
     await page.reload();
     await at(page, "Patrons");
     await button(page, "Delete this level").click();
-    await says(page, "Anyone paying for it will still be charged, until you cancel that in Stripe.");
+    await says(page, "Any monthly or yearly payments for it stop straight away. Nothing is refunded automatically.");
     await button(page, "Cancel").click();
     await members(page).click();
     await toggle(page, fern).press("Space");
     await says(page, "Remove Fern Gray from this level?");
-    await says(page, "If they pay for it, they’ll still be charged until you cancel that in Stripe.");
+    await says(page, "Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically.");
     await button(page, "Remove from this level").click();
     await until("out", () => isIn(id), (l) => l.join() === who.id);
     await until("shown", () => toggle(page, fern).isChecked(), (on) => !on);

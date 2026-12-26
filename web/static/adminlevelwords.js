@@ -26,9 +26,9 @@ export const DELETE = "Delete this level";
 export const DELETE_NO = "A group is still kept to this level. Change the group first.";
 export const waiting = (n) => several(n, "1 person is waiting for their key to this level. They’ll get it when someone who has it is online.",
   (many) => `${many} people are waiting for their keys to this level. They’ll get them when someone who has one is online.`);
-// Leaving a level doesn't end what someone pays for it. That's between them and
-// the admin's own Stripe account.
-export const deleteLevel = (name, paid) => `Delete “${name}”? The people in it stay in the space.` + (paid ? " Anyone paying for it will still be charged, until you cancel that in Stripe." : "");
+// What people pay for a level ends when an admin takes them out of it or deletes
+// it (internal/messenger/endsubs.go). Something bought once has nothing to end.
+export const deleteLevel = (name, paid) => `Delete “${name}”? The people in it stay in the space.` + (paid ? " Any monthly or yearly payments for it stop straight away. Nothing is refunded automatically." : "");
 
 // ---- who's in it ----
 export const FIND = "Search people";
@@ -38,7 +38,7 @@ export const TAKE_OUT = "Remove from this level";
 // else has the key, and a level is never given a second one.
 export function takeOut(name, { only, paid }) {
   const why = [only && "Nobody else has the key to it yet, so it could never be used again.",
-    paid && "If they pay for it, they’ll still be charged until you cancel that in Stripe."].filter(Boolean);
+    paid && "Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically."].filter(Boolean);
   return why.length ? [`Remove ${name} from this level?`, ...why].join(" ") : "";
 }
 

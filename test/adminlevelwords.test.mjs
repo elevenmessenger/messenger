@@ -28,8 +28,8 @@ test("paying once is only offered to a level that's sold that way already", () =
 test("what's asked before somebody is taken out", () => {
   assert.equal(W.takeOut("Aoife", { only: false, paid: false }), "");
   assert.equal(W.takeOut("Aoife", { only: true, paid: false }), "Remove Aoife from this level? Nobody else has the key to it yet, so it could never be used again.");
-  assert.equal(W.takeOut("Aoife", { only: false, paid: true }), "Remove Aoife from this level? If they pay for it, they’ll still be charged until you cancel that in Stripe.");
-  assert.match(W.takeOut("Aoife", { only: true, paid: true }), /never be used again\. If they pay/);
+  assert.equal(W.takeOut("Aoife", { only: false, paid: true }), "Remove Aoife from this level? Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically.");
+  assert.match(W.takeOut("Aoife", { only: true, paid: true }), /never be used again\. Any monthly or yearly payment/);
 });
 
 test("counts", () => {
