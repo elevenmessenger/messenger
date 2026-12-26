@@ -37,6 +37,15 @@ const photo = (page) => page.locator(".adminphoto img:visible");
 // opens: the photo that's showing really is one.
 const opens = (page, img) => until("the photo opens", () => img.evaluate((i) => i.naturalWidth), (w) => w > 0);
 const again = (page) => page.evaluate(async () => (await import("/static/adminway.js")).adminFrame({ type: "report_filed" })); // something happens, so the page reads again
+const spaceKey = (page) => page.evaluate(async () => (await import("/static/shellstate.js")).instanceKeyB64);
+const MADE = "Done. A new key has been made, and names will come back as people open Eleven.";
+const startAgain = async (page, line) => {
+  await page.evaluate(() => { location.hash = "#admin/server/repair"; });
+  await button(page, "Start with a new key…").click();
+  await button(page, "Start with a new key").last().click();
+  await told(page, line);
+  await page.evaluate(() => { location.hash = "#admin/profile"; });
+};
 const key = (page) => page.evaluate(() => localStorage.getItem("lchat_branding_b"));
 
 // The cases share one space, and this is the space's own, so they take turns.
@@ -254,6 +263,67 @@ const cases = {
     unreadable();
     const got = await stored();
     assert.deepEqual([got.name, got.email, got.avatarAlt, got.avatar], ["Named again", "again@choir.example", "A boathouse", true]);
+  }),
+  "a new key: whoever joins after that can open the name and photo": alone(async () => {
+    const { a, A, B } = await two({ sealed: true });
+    await choose(A, button(A, "Upload photo"));
+    await told(A, "Photo saved.");
+    const before = await spaceKey(A), was = config("branding_blob");
+    await startAgain(A, MADE);
+    const made = await spaceKey(A);
+    assert.notEqual(made, before);
+    assert.notEqual(config("branding_blob"), was, "saved again");
+    const shown = async (who) => until("the name", () => who.page.evaluate(async () => {
+      const m = await import("/static/sealedbranding.js"), { branding } = await m.readBranding();
+      const url = await m.brandingPhotoURL(), img = new Image();
+      img.src = url;
+      await img.decode();
+      return `${branding.name}, ${branding.description}, ${img.naturalWidth}`;
+    }), (v) => !v.includes("rror"));
+    const joins = async () => browse(await member({ role: "member", knows: [a], keyless: true }), { serviceWorkers: "block", name: "Dara" });
+    const dara = await joins();
+    await until("the key, from A", () => spaceKey(dara.page), (k) => k === made);
+    assert.match(await shown(dara), /^Harbour Choir, .*, 1$/);
+    unreadable();
+    // A's own name is back for them, under the new key.
+    assert.equal(await dara.page.evaluate(async (id) => (await import("/static/shellstate.js")).roster.find((e) => e.user_id === id).label, a.id), "Sam");
+    // Another page that was open has it too. One that hadn't heard (asleep, say)
+    // neither locks what it saves with the old one nor gives that to anybody.
+    await until("B has it", () => spaceKey(B), (k) => k === made);
+    await B.evaluate(async (b64) => (await import("/static/shellstate.js")).setInstanceKey(await (await import("/static/crypto.js")).importKey(b64), b64), before);
+    await save(B, "Description", "Written by B");
+    const finn = await joins();
+    await until("the key, from A", () => spaceKey(finn.page), (k) => k === made);
+    assert.match(await shown(finn), /^Harbour Choir, Written by B, 1$/);
+    assert.deepEqual(a.errors, []);
+  }),
+  "a new key made by somebody who can't open the name leaves it as it is": alone(async () => {
+    const { a, A } = await two({ sealed: true }), kept = () => ["branding_blob", "branding_salt", "branding_key_sealed", "branding_sealed"].map(config), was = kept();
+    const other = await browse(await member({ keyless: true }), { at: "#admin/server/repair", serviceWorkers: "block", name: "Ciara" });
+    assert.equal(await spaceKey(other.page), null);
+    assert.equal(await key(other.page), null);
+    await startAgain(other.page, MADE);
+    assert.ok(await spaceKey(other.page));
+    assert.deepEqual(kept(), was);
+    assert.equal(await key(other.page), null);
+    unreadable();
+    assert.deepEqual(other.errors, []);
+    // Nor is it lost: A's browser still has its own copy.
+    await A.reload();
+    await until("the name", () => field(A, "Name").inputValue(), (v) => v === "Harbour Choir");
+    assert.equal(await key(A), await key(a.page));
+  }),
+  "a new key that couldn't be made": alone(async () => {
+    const { a, A, stored } = await two({ sealed: true }), was = config("branding_blob");
+    await A.route("**/api/instance-key", (r) => (r.request().method() === "POST" ? r.abort() : r.continue()));
+    await startAgain(A, "Done. A new key will be made the next time someone opens this space.");
+    assert.equal(await spaceKey(A), null, "not one that only this page has");
+    assert.equal(config("branding_blob"), was);
+    await A.unroute("**/api/instance-key");
+    await startAgain(A, MADE); // and pressing it again does the rest
+    assert.notEqual(config("branding_blob"), was);
+    assert.equal((await stored()).name, "Harbour Choir");
+    assert.deepEqual(a.errors, []);
   }),
 };
 

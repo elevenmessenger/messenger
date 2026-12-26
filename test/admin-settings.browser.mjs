@@ -273,7 +273,7 @@ const cases = {
     await page.route("**/instance-key/reset", (r) => r.fulfill({ json: { ok: true } }));
     await button(page, "Start with a new key…").click();
     await button(page, "Start with a new key").click();
-    await until("told", () => focused(page), (t) => t === "Done. A new key will be made the next time someone opens this space.");
+    await until("told", () => focused(page), (t) => t === "Done. A new key has been made, and names will come back as people open Eleven.");
     await page.locator(".adminpage-up").click();
     await at(page, "Server");
     await load("#admin/server/something-else");

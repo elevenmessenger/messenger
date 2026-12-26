@@ -71,7 +71,7 @@ export function repairPage({ bridge }) {
   const box = h("div", null, h("p", { class: "adminnote" }, S.FIX_INTRO), h("p", { class: "adminnote" }, S.FIX_LOST), h("p", { class: "adminnote" }, S.FIX_GROUPS), done, acts);
   const paint = () => {
     if (asking()) return;
-    repaint(acts, rows([row({ key: "fix", title: S.FIX_GO, danger: true, onclick: () => ask("fix", { body: S.FIX_ASK, yes: S.FIX_YES, danger: true }, async () => ((await bridge.resetSpaceKey()) ? S.FIX_DONE : FAILED)) })]));
+    repaint(acts, rows([row({ key: "fix", title: S.FIX_GO, danger: true, onclick: () => ask("fix", { body: S.FIX_ASK, yes: S.FIX_YES, danger: true }, async () => ({ made: S.FIX_MADE, forgotten: S.FIX_DONE })[await bridge.resetSpaceKey()] || FAILED) })]));
   };
   const { ask, asking, drop } = asker({ acts, done, paint });
   let at = "";
