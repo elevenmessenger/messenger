@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Eleven
 @testable import LChatCore
@@ -124,6 +125,28 @@ final class AdminMacTests: MacScreenTestCase {
         XCTAssertEqual(window.standardWindowButton(.zoomButton)?.isEnabled, true)
         XCTAssertEqual(window.toolbarStyle, .unified)
         picture("general-\(look)", whole: true)
+
+        // The card the Mac shows for someone in a chat, with the same two buttons.
+        let settings = window!
+        let store = app.spaceLives.live(for: inst).store
+        let ben = try XCTUnwrap(store.roster.first { store.displayName(for: $0) == "Ben" }).user_id
+        let card = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        card.isReleasedWhenClosed = false
+        card.title = "Card"
+        card.contentViewController = NSHostingController(rootView: MemberProfileSheet(store: store, uid: ben) { _ in EmptyView() })
+        card.makeKeyAndOrderFront(nil)
+        window = card
+        await see("Mute Ben")
+        await pause(0.5)
+        XCTAssertGreaterThan(card.frame.height, 300)
+        picture("card-\(look)")
+        await press("Remove from the space")
+        await see("Remove Ben from this space?")
+        await press("Remove from the space")
+        try await db("SELECT count(*) FROM users WHERE id = '\(ben)'", "0")
+        try await db("SELECT count(*) FROM bans", "1")
+        card.close()
+        window = settings
 
         // Signed out of the space while it's showing.
         MacSettingsRoute.shared.show(.space(inst.id))

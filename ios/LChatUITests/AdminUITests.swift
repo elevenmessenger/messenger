@@ -16,12 +16,7 @@ import XCTest
         if look == "largest" { app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         app.launch()
 
-        let row = app.staticTexts.matching(NSPredicate(format: "label == 'Harbour Choir'")).firstMatch
-        // In the largest text it's below the fold.
-        for _ in 0..<20 where !(row.waitForExistence(timeout: 2) && row.isHittable) { app.swipeUp(velocity: .slow) }
-        XCTAssertTrue(row.isHittable, "never joined")
-        row.tap()
-        XCTAssertTrue(app.staticTexts["Rehearsals"].waitForExistence(timeout: 20))
+        openSpace()
         app.buttons["New chat"].firstMatch.tap()
         press("Admin")
 
@@ -92,6 +87,46 @@ import XCTest
         press("Message")
         XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 10))
         try await db("SELECT count(*) FROM threads WHERE kind = 'dm'", "1")
+
+        // The same two on someone's card, from their chat and from a group's.
+        let people = try await get("/sql?q=SELECT%20count(*)%20FROM%20users")
+        app.buttons.matching(starts("Chidi")).firstMatch.tap()
+        try card("card", press: "Remove from the space")
+        try await db("SELECT count(*) + 1 FROM users", people)
+        try await db("SELECT count(*) FROM bans", "1")
+
+        app.terminate()
+        app.launchEnvironment["LCHAT_DEV_JOIN"] = nil
+        app.launch()
+        openSpace()
+        app.staticTexts["Rehearsals"].firstMatch.tap()
+        let members = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Rehearsals' AND label CONTAINS 'member'")).firstMatch
+        XCTAssertTrue(members.waitForExistence(timeout: 10))
+        members.tap()
+        app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Ben'")).firstMatch.tap()
+        try card("card-member", press: "Remove and ban")
+        try await db("SELECT count(*) + 2 FROM users", people)
+        try await db("SELECT count(*) FROM bans", "2")
+    }
+
+    private func openSpace() {
+        // It has its name once it's been opened.
+        let row = app.staticTexts.matching(NSPredicate(format: "label IN {'Harbour Choir', 'Unnamed space'}")).firstMatch
+        // In the largest text it's below the fold.
+        for _ in 0..<20 where !(row.waitForExistence(timeout: 2) && row.isHittable) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(row.isHittable, "never joined")
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Rehearsals"].waitForExistence(timeout: 20))
+    }
+
+    /// Someone's card is up: down to that button, and through its question.
+    private func card(_ name: String, press label: String) throws {
+        XCTAssertTrue(app.buttons["Close profile"].waitForExistence(timeout: 10))
+        try check(name)
+        press(label)
+        try check(name + "-ask", audit: false)
+        choose(label)
+        XCTAssertTrue(app.buttons["Close profile"].waitForNonExistence(timeout: 15), "the card is still up")
     }
 
     private func starts(_ label: String) -> NSPredicate { NSPredicate(format: "label BEGINSWITH %@", label) }

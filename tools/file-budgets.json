@@ -12,7 +12,7 @@
     "internal/messenger/db.go": 5671,
     "internal/messenger/server.go": 4653,
     "ios/LChat/Views/FlippedChatFeed.swift": 1022,
-    "ios/LChat/Views/NativeChatScreen.swift": 2966,
+    "ios/LChat/Views/NativeChatScreen.swift": 2965,
     "ios/LChat/Views/SignInWithEleven.swift": 1254,
     "ios/LChat/Views/StockChatFeed.swift": 1650,
     "ios/LChatCore/Sources/LChatCore/ChatFeedModel.swift": 2886,
