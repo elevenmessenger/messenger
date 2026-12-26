@@ -71,6 +71,10 @@ enum AdminSpaceWords {
     static let fixDone = "Done. A new key will be made the next time someone opens this space."
     // END ADMIN_WORDS
 
+    // WAITING FOR COPY REVIEW (review 9). It moves up into the others once the
+    // web has it too (#1909).
+    static let fixMade = "Done. A new key has been made, and names will come back as people open Eleven."
+
     /// What the server would say about it. While the space is sealed the server
     /// can't read any of this, so it's asked here too.
     static func valid(name: String? = nil, contact: String? = nil, email: String? = nil) -> Bool {

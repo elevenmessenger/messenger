@@ -257,7 +257,7 @@ final class AdminMacTests: MacScreenTestCase {
         await press("Start with a new key…")
         await see("What’s listed above can’t be brought back.")
         await press("Start with a new key")
-        await see("Done. A new key will be made")
+        await see("Done. A new key has been made")
         try await db("SELECT count(*) FROM instance_keys", "1") // this app's
         XCTAssertNotNil(store.instanceKey())
         XCTAssertNotEqual(store.instanceKey(), before)

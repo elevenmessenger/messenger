@@ -99,10 +99,8 @@ final class SpaceBranding {
         return made
     }
 
-    /// The space's key as it is now: another admin may have started a new one.
     private func spaceKey() async -> GroupKey? {
-        guard let wrapped = await api.instanceKeyWrapped() else { return nil }
-        return (try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: priv)).flatMap { try? GroupKey(rawKey: $0) }
+        await api.spaceKeyNow(priv: priv).flatMap { try? GroupKey(rawKey: $0) }
     }
 
     /// The photo, or nil when it can't be opened.
@@ -237,5 +235,15 @@ final class SpaceBranding {
     /// under it. This device's own copy is what makes that possible.
     func underNewKey() async {
         _ = await changing { $0.sealed ? await self.reseal($0, [:]) : .ok }
+    }
+}
+
+extension LChatAPI {
+    /// The space's key as it is now. An admin may have started a new one since
+    /// this device read its own copy, and the old one is no use to anybody it's
+    /// handed to: they'd keep it, and never be given the right one.
+    func spaceKeyNow(priv: String) async -> Data? {
+        guard let wrapped = await instanceKeyWrapped() else { return nil }
+        return await Task.detached(priority: .userInitiated) { try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: priv) }.value
     }
 }
