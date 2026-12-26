@@ -327,13 +327,13 @@ Frontend module layout:
   `AdminPersonPage.swift` (the pages), `AdminReports.swift` (reports, and a warning
   that's sent once), `AdminLinks.swift` (who's asking to join, the join links,
   and who can invite), `AdminSpace.swift` (the name and photo, updates and the
-  repair) and `AdminApps.swift` (what members can use and make, the bots, and the
-  installed apps), each with its words and pages beside it, `AdminField.swift`
+  repair), `AdminApps.swift` (what members can use and make, the bots, and the
+  installed apps) and `AdminLevels.swift` (the access levels, who's in them, their
+  keys and what they cost), each with its words and pages beside it, `AdminField.swift`
   (something to write in), `SpaceBranding.swift` (the
   twin of `sealedbranding.js`: changing the name and photo, sealed or not), `AdminActs.swift`
-  (asking first, and saying how it went), and the iPhone's `AdminScreen.swift`. A
-  topic without a page of its own still opens the web's panel. On the Mac it's in
-  Settings: `MacSettingsWindow.swift` (the window, and `MacSettingsRoute` to open
+  (asking first, and saying how it went), and the iPhone's `AdminScreen.swift`.
+  On the Mac it's in Settings: `MacSettingsWindow.swift` (the window, and `MacSettingsRoute` to open
   it at a page), `MacAdminSpace.swift` (one space), and `AdminSpaces.swift` (which
   spaces this person runs, and what's waiting in each).
 - 🤖 Letting a new device in, natively: `HomeApprovalModels.swift` (the

@@ -3,7 +3,7 @@ import SwiftUI
 // 🤖 Something to write in, on Admin's pages: what it's for above it, always, and
 // a line about it underneath when there's one.
 struct AdminField<Key: Hashable>: View {
-    enum Kind { case words, name, email, code }
+    enum Kind { case words, name, email, code, number }
     let label: String
     @Binding var text: String
     let focus: FocusState<Key?>.Binding
@@ -37,11 +37,11 @@ struct AdminField<Key: Hashable>: View {
             .focused(focus, equals: key)
             #if os(iOS)
             .accessibilityLabel(label) // the Mac reads the field's own
-            .keyboardType(kind == .email ? .emailAddress : kind == .code ? .asciiCapable : .default)
+            .keyboardType(kind == .email ? .emailAddress : kind == .code ? .asciiCapable : kind == .number ? .decimalPad : .default)
             .textInputAutocapitalization(kind == .words ? .sentences : kind == .name ? .words : .never)
             .submitLabel(.done)
             #endif
-            .autocorrectionDisabled(kind == .email || kind == .code)
+            .autocorrectionDisabled(![.words, .name].contains(kind))
             .accessibilityHint(hint)
             if !hint.isEmpty { Text(hint).font(.footnote).foregroundStyle(.quiet).accessibilityHidden(true) }
         }

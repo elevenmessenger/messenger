@@ -145,9 +145,6 @@ public enum AdminTopic: String, CaseIterable, Hashable, Identifiable {
         }
     }
 
-    /// Whether AdminPages draws it. The rest still show the web's panel.
-    public var isNative: Bool { [.people, .invites, .reports, .profile, .apps, .server].contains(self) }
-
     public var symbol: String {
         switch self {
         case .people: "person.2"

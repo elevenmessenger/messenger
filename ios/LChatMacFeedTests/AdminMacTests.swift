@@ -250,6 +250,47 @@ final class AdminMacTests: MacScreenTestCase {
         try await db("SELECT count(*) FROM custom_apps", "0")
     }
 
+    private func levels(_ inst: SavedInstance) async throws {
+        let route = MacSettingsRoute.shared, model = AdminModel.shared(for: app.spaceLives.live(for: inst).store)
+        route.show(.space(inst.id), at: .newLevel)
+        await see("Make this level")
+        model.levelState.newName = "Founders"
+        await pause(0.3)
+        await press("Make this level")
+        await see("To keep a group to this level, you need to be in it yourself.")
+        XCTAssertEqual(route.path.count, 1, "back from it is the list")
+        guard case .level(let id) = route.path.last else { return XCTFail("the new level isn't up") }
+        picture("level-page-\(look)", whole: true)
+        await press("Members")
+        await see("Dara")
+        await press("Dara")
+        let key = "SELECT count(*) FROM tier_keys WHERE tier_id = '\(id)'"
+        try await db(key, "1") // made here, for her
+        await pause(0.5)
+        picture("level-members-\(look)", whole: true)
+        await press("Dara")
+        await see("Nobody else has the key to it yet, so it could never be used again.")
+        await press("Remove from this level")
+        await see("This level can’t be used any more")
+        try await db(key, "0")
+        await press("Delete this level")
+        await see("The people in it stay in the space.")
+        await press("Delete this level")
+        try await db("SELECT count(*) FROM tiers", "2")
+
+        // This server takes no payments, so as if it did, until it's asked.
+        route.show(.space(inst.id), at: .topic(.levels))
+        await see("Sopranos")
+        await pause(0.5)
+        model.levelState.pay = AdminPay(platform: true, available: true, account_id: "acct_1ExAmPlE")
+        await see("5.5% of each payment goes to Eleven.")
+        picture("levels-\(look)", whole: true)
+        route.show(.space(inst.id), at: .levelPrice(try XCTUnwrap(model.levels.first).id))
+        await see("Anyone paying now keeps the price they started with.")
+        await pause(0.5)
+        picture("level-price-\(look)", whole: true)
+    }
+
     /// Last: it takes everyone's names away.
     private func newKey(_ inst: SavedInstance) async throws {
         let store = app.spaceLives.live(for: inst).store, before = store.instanceKey()
@@ -317,6 +358,7 @@ final class AdminMacTests: MacScreenTestCase {
         try await invites(inst)
         try await settings(inst)
         try await apps(inst)
+        try await levels(inst)
 
         // Another way in, at a person's page, and what isn't native yet.
         let finn = try await get("/sql?q=" + "SELECT%20DISTINCT%20reported_id%20FROM%20reports")
@@ -331,9 +373,7 @@ final class AdminMacTests: MacScreenTestCase {
         await see("People")
 
         MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.levels))
-        await see("Access levels")
-        await pause(4) // the web's panel
-        picture("panel-\(look)", whole: true)
+        await see("Committee")
 
         // Admin's own thread, in the main window, sends you here.
         MacSettingsRoute.shared.choose(.general)

@@ -29,6 +29,7 @@ import XCTest
         try await invites()
         try await settings()
         try await apps()
+        try await levels()
         press("People")
 
         // Everyone, and a search.
@@ -308,10 +309,46 @@ import XCTest
         see("2 reports")
     }
 
+    /// Access levels: one made, somebody put in it and taken out, and deleted.
+    private func levels() async throws {
+        press("Access levels")
+        see("A level is a set of people.")
+        see("Sopranos")
+        try check("levels")
+        press("New level…")
+        press("Make this level")
+        see("Give the level a name first.")
+        write("Founders\n", in: "Name") // which makes it, as Done does
+        see("To keep a group to this level, you need to be in it yourself.")
+        try check("level")
+        press("Members")
+        let dara = app.switches.matching(starts("Dara")).firstMatch
+        XCTAssertTrue(look(for: { dara.exists && clear(dara) }), "no Dara")
+        dara.switches.firstMatch.tap()
+        let key = "SELECT count(*) FROM tier_keys k JOIN tiers t ON t.id = k.tier_id WHERE t.name = 'Founders'"
+        try await db(key, "1") // made here, for her
+        try check("levelmembers")
+        dara.switches.firstMatch.tap()
+        see("Nobody else has the key to it yet, so it could never be used again.")
+        choose("Remove from this level")
+        see("This level can’t be used any more")
+        try await db(key, "0")
+        press("Delete this level")
+        see("The people in it stay in the space.")
+        choose("Delete this level")
+        see("New level…")
+        try await db("SELECT count(*) FROM tiers", "2")
+        back()
+        see("2 reports")
+    }
+
     private func write(_ words: String, in label: String, line: UInt = #line) {
         let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND (elementType == %d OR elementType == %d)", label, XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue)).firstMatch
-        XCTAssertTrue(look(for: { field.exists && clear(field) }), "no “\(label)” to write in", line: line)
-        field.tap()
+        // After a mistake the page puts the cursor there itself.
+        if !field.exists || field.value(forKey: "hasKeyboardFocus") as? Bool != true {
+            XCTAssertTrue(look(for: { field.exists && clear(field) }), "no “\(label)” to write in", line: line)
+            field.tap()
+        }
         field.typeText(words)
     }
 

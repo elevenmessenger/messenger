@@ -361,6 +361,8 @@ public struct TierRow: Codable, Identifiable {
 
     public var visibility: String? = nil
     public var hidden: Bool? = nil
+    /// Everyone who had its key has gone, so it can't be used any more.
+    public var key_lost: Bool? = nil
 
     /// A sellable level — a member can subscribe to it.
     public var sellable: Bool { (price_cents ?? 0) > 0 }

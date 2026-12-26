@@ -1,7 +1,7 @@
 import Foundation
 
 // 🤖 The space, as far as Admin can tell. Whatever isn't in `gets` fails.
-// AdminModelTests, AdminReportTests, AdminLinkTests, AdminSpaceTests and AdminAppTests ask it things.
+// AdminModelTests, AdminReportTests, AdminLinkTests, AdminSpaceTests, AdminAppTests and AdminLevelTests ask it things.
 final class AdminServer: URLProtocol {
     nonisolated(unsafe) static var gets: [String: Any] = [:]
     nonisolated(unsafe) static var status: [String: Int] = [:]

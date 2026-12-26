@@ -124,7 +124,7 @@ extension AdminModel {
         return g
     }
     func levelsHeld(by id: String) -> [(id: String, name: String)] {
-        person(id) == nil ? [] : levels.filter { $0.members.contains(id) }.map { ($0.id, $0.name) }
+        person(id) == nil ? [] : levels.filter { ($0.members ?? []).contains(id) }.map { ($0.id, $0.name ?? "") }
     }
 
     func audit(before: Int64) async -> [AdminDeed]? {
