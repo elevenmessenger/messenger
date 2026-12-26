@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"lchat/internal/httpjson"
@@ -207,3 +208,7 @@ func (s *Server) requireUnsealed(w http.ResponseWriter) bool {
 	}
 	return true
 }
+
+// boxLen is how long s is to a browser's maxlength, which counts UTF-16 units.
+// Counting anything else here would refuse words the box had let someone write.
+func boxLen(s string) int { return len(utf16.Encode([]rune(s))) }
