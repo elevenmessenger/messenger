@@ -9,9 +9,8 @@
 // adminserverpage.js, adminappspage.js, adminbotspage.js), drawn from the
 // space's settings, and Access levels (adminlevelspage.js). Each is made once
 // and shown when it's asked for, so half-written text is still there after a
-// look at another topic. Admin's own chat still shows adminpanel.js, and only
-// its styles are used here.
-import { styles as panelStyles } from "/static/adminpanel.js";
+// look at another topic. The apps up to 0.9.18 show adminpanel.js instead.
+import { styles as panelStyles } from "/static/adminpanelstyles.js";
 import { installedApps } from "/static/adminappsbridge.js";
 import { appsPage, installedPages, styles as appStyles } from "/static/adminappspage.js";
 import { BOTS, NEW_BOT, APPS, PASTED, aboutApps, appIn, botAt, botIn } from "/static/adminappswords.js";
@@ -82,7 +81,7 @@ const styles = `
 `;
 
 export function mount(page) {
-  injectStyles("admin-ui", panelStyles);
+  injectStyles("admin-shared", panelStyles);
   injectStyles("adminpage", rowStyles + peopleStyles + reportStyles + linkStyles + profileStyles + appStyles + levelStyles + styles);
   const bridge = setupBridge();
 

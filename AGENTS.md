@@ -399,9 +399,9 @@ Frontend module layout:
 - 🤖 `adminway.js` + `adminpage.js` — Admin as a page of its own over the chats, at
   `#admin` and `#admin/<topic>` (`admintopics.js`): the first is every way in and
   out, losing the role while it's open, and the frames only admins get; the second
-  is the page (lazy), with a page of its own for each topic, below. Admin's own
-  chat still shows them all as one panel (`adminpanel.js`), and inside the iPhone
-  and Mac apps `openAdmin()` opens that. Browser suite: `test/admin-page.browser.mjs`.
+  is the page (lazy), with a page of its own for each topic, below. Inside
+  the iPhone and Mac apps up to 0.9.18, `openAdmin()` opens them all as one panel
+  instead (`adminpanel.js`). Browser suite: `test/admin-page.browser.mjs`.
 - 🤖 `adminoverview.js` + `adminpeoplepage.js` — two pages of Admin's own: what's
   waiting and who joined lately, and everyone in the space with a page each
   (`#admin/people/<id>`: make or undo an admin, remove, ban, cancel an invite).
@@ -418,8 +418,8 @@ Frontend module layout:
   (`#admin/reports/log`). Words in `adminreportwords.js` (pure, tested). A question
   is asked where the buttons were (`adminask.js`, People's too), and a half-written
   warning outlasts a new report. A warning goes once, whatever fails after it
-  (`warnonce.js`, pure, tested). Admin's own chat, and the iPhone and Mac apps,
-  still show `adminpanel-reports.js`. Browser suite: `test/admin-reports.browser.mjs`.
+  (`warnonce.js`, pure, tested). The iPhone and Mac apps up to 0.9.18 still
+  show `adminpanel-reports.js`. Browser suite: `test/admin-reports.browser.mjs`.
 - 🤖 `adminprofilepage.js` + `adminserverpage.js` — Admin's Name and photo (the
   contact, the invitation as it's written, sealing it all) and Server (updates, a
   test notification, and `#admin/server/repair` for names and photos nobody can
@@ -430,8 +430,8 @@ Frontend module layout:
   can use and make, the bots (`#admin/apps/bots`, `bot-<id>`, `new`) and the
   installed apps (`installed`, `app-<name>`, `paste`). Words and addresses in
   `adminappswords.js` (pure, tested); what they ask the server is in
-  `adminappsbridge.js`, where a bot's link is made in the browser. Admin's own
-  chat, and the iPhone and Mac apps, still show `adminpanel.js`'s sections.
+  `adminappsbridge.js`, where a bot's link is made in the browser. The iPhone
+  and Mac apps up to 0.9.18 still show `adminpanel.js`'s sections.
   Browser suite: `test/admin-apps.browser.mjs`.
 - 🤖 `adminlevelspage.js` — Admin's Access levels: the levels, a page for each
   (`#admin/levels/level-<id>`, `members-<id>`, `price-<id>`), a new one, Stripe,
