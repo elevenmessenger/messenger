@@ -27,13 +27,33 @@ export const PARTS = {
 // fetchFirst: every file of a surface, and then load() to import it. One
 // without a row (somebody's own app) is imported as it is.
 export async function fetchFirst(name, load) {
-  if (PARTS[name]) await Promise.all(PARTS[name].map(fetchPart));
+  if (PARTS[name]) await fetchFiles(PARTS[name]);
   return load();
 }
 
-async function fetchPart(file) {
-  const path = `/static/${file}`;
-  const r = await fetch(import.meta.resolve ? import.meta.resolve(path) : path);
-  if (!r.ok) throw new Error(`${path}: ${r.status}`);
-  await r.arrayBuffer(); // all of it, or it isn't kept
+// fetchFiles: all of them, or it fails. quiet is how many milliseconds may
+// pass without hearing anything. Every piece of any of the files starts it
+// again: on a slow connection some wait their turn behind the others. When it
+// runs out they're all let go of, so asking again doesn't wait on the same
+// request.
+export async function fetchFiles(files, quiet = 0) {
+  const stop = new AbortController();
+  let timer;
+  const heard = () => {
+    clearTimeout(timer);
+    if (quiet) timer = setTimeout(() => stop.abort(new Error(`nothing heard for ${quiet} ms`)), quiet);
+  };
+  heard();
+  try {
+    await Promise.all(files.map(async (file) => {
+      const path = `/static/${file}`;
+      const r = await fetch(import.meta.resolve ? import.meta.resolve(path) : path, { signal: stop.signal });
+      if (!r.ok) throw new Error(`${path}: ${r.status}`);
+      heard();
+      // All of it, or it isn't kept.
+      for (const body = r.body.getReader(); !(await body.read()).done;) heard();
+    }));
+  } finally {
+    clearTimeout(timer);
+  }
 }

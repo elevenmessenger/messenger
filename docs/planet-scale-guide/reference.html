@@ -59,6 +59,8 @@
   <dd>Move a hibernating space to another region without changing its address: copies its store to the destination region (a no-op on a shared bucket), flips <code>home_region</code>, and re-fans-out the route so the mesh re-homes it. The <a href="hibernation.html#the-lease">lease</a> keeps a single writer throughout. Run on a mesh box with <code>/data/router.env</code> sourced. <a href="mesh.html#relocate">Part 07</a>.</dd>
   <dt><code>lchat admin-link &lt;host&gt;</code> / <code>lchat setup-invite &lt;host&gt;</code></dt>
   <dd>Recover the admin link (from the environment file — the only plaintext copy of the token) / mint a fresh one-time setup invite.</dd>
+  <dt><code>lchat admin-invite new</code> / <code>lchat admin-invite add</code></dt>
+  <dd>The two halves of <code>./deploy/ops spaceadmin link &lt;host&gt;</code>, which gives a space with no admin its first one: a link that makes someone already in the space an admin. <code>new</code> makes the link on the operator's computer; <code>add</code> runs as the space on Carloku and registers it. Neither is run by hand.</dd>
 </dl>
 
 <h3 id="cmd-deploy">Versions and deploys</h3>

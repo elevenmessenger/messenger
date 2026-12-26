@@ -1000,6 +1000,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 		// renewal-shaped sweep (grace, silent-lapse backstop, repair); the only
 		// way out is a refund/chargeback event or an admin removal.
 		"ALTER TABLE user_tiers ADD COLUMN lifetime INTEGER NOT NULL DEFAULT 0",
+		// The Stripe account it's on, '' when not known, and if that's a guess (endsubs.go).
+		"ALTER TABLE user_tiers ADD COLUMN ext_account TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE user_tiers ADD COLUMN ext_account_guessed INTEGER NOT NULL DEFAULT 0",
+		endingSubsTable,
 		// Delete tombstones (#581): unsending hard-deletes the row (the
 		// ciphertext really goes) and inserts a fresh empty row whose
 		// tombstone_of names the deleted id. The fresh autoincrement id lands
@@ -1904,6 +1908,7 @@ func (db *DB) removeUser(id string) error {
 		// member must not linger as a ghost holder (which would block the
 		// "key lost" detection) or a ghost member (wrong counts, a forever
 		// "keys on their way" line in the Admin app).
+		{queueSubs + "user_id = ?", []any{id}}, // what they pay for them ends (endsubs.go)
 		{"DELETE FROM user_tiers WHERE user_id = ?", []any{id}},
 		{"DELETE FROM tier_keys WHERE user_id = ?", []any{id}},
 		{"DELETE FROM dm_pairs WHERE user_a = ? OR user_b = ?", []any{id, id}},
@@ -2014,7 +2019,7 @@ type BotConfig struct {
 	Listen       string `json:"listen"`  // ''/'mention' = @mention only, 'name' = also bare name
 	Welcome      string `json:"welcome"` // admin-tweakable welcome DM (the guide uses it); "" = shipped default
 	// The instance-wide AI gate, not a bot_configs column — getBotConfig fills
-	// it from config so the sidecar learns a flip on its next (re)connect.
+	// it from config, and a flip has the sidecar read it again (botconfig.go).
 	AIEnabled bool `json:"ai_enabled"`
 }
 
@@ -2364,6 +2369,9 @@ type Tier struct {
 	Mine    bool     `json:"mine,omitempty"`
 	Wrapped string   `json:"wrapped,omitempty"`
 	Have    []string `json:"have,omitempty"`
+	// Needs: the public key of each member still without a copy, for whoever
+	// has one to hand on (levelkeys.go).
+	Needs map[string]string `json:"needs,omitempty"`
 	// KeyLost: the key was minted but every holder is gone — unrecoverable
 	// (grants are refused with 410); the level should be deleted and remade.
 	KeyLost bool `json:"key_lost,omitempty"`
@@ -2399,29 +2407,6 @@ func (db *DB) createTier(name string) (string, error) {
 	return id, err
 }
 
-// deleteTier removes the tier, its memberships and its key rows. Callers must
-// refuse deletion while any thread is gated on this level (tierGatesThreads):
-// a gated group's open_key is wrapped under this key, and for self-serve
-// joiners that wrap is their ONLY key source — deleting it would seal the
-// group's name and history on their devices for good.
-func (db *DB) deleteTier(id string) error {
-	tx, err := db.sql.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, q := range []string{
-		"DELETE FROM tier_keys WHERE tier_id = ?",
-		"DELETE FROM user_tiers WHERE tier_id = ?",
-		"DELETE FROM tiers WHERE id = ?",
-	} {
-		if _, err := tx.Exec(q, id); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
 func (db *DB) tierExists(id string) bool {
 	var x int
 	return db.sql.QueryRow("SELECT 1 FROM tiers WHERE id = ?", id).Scan(&x) == nil
@@ -2450,26 +2435,6 @@ func (db *DB) assignTier(tierID, userID, source string) error {
 		"INSERT OR IGNORE INTO user_tiers(tier_id, user_id, source, created_at) VALUES(?, ?, ?, ?)",
 		tierID, userID, source, time.Now().Unix())
 	return err
-}
-
-// unassignTier drops a member from a tier: membership + their key row. Like
-// removeThreadMember, this is service-level revocation — the tier key isn't
-// rotated, so it stops the server serving them tier-gated content, but a
-// device that already holds the key keeps what it has (rekey is deferred;
-// docs/community-and-tiers.md § revocation).
-func (db *DB) unassignTier(tierID, userID string) error {
-	tx, err := db.sql.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec("DELETE FROM user_tiers WHERE tier_id = ? AND user_id = ?", tierID, userID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec("DELETE FROM tier_keys WHERE tier_id = ? AND user_id = ?", tierID, userID); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 // setTierPrice makes a level sellable (or, with cents=0, not). Plaintext
@@ -2505,6 +2470,7 @@ type Entitlement struct {
 	EventTS       int64  // provider event `created` last folded, for ordering
 	Source        string // how the membership was assigned: admin | invite | stripe
 	Lifetime      bool   // a one-time purchase: no lifecycle, never swept
+	Account       string // the Stripe account it's on; "" leaves what's recorded
 }
 
 // markPaymentRevoked tombstones a refunded/disputed lifetime purchase; a
@@ -2551,11 +2517,13 @@ func (db *DB) setEntitlement(e Entitlement) error {
 	if _, err := tx.Exec(
 		`UPDATE user_tiers SET status=?, paid_until=?, grace_deadline=?, lifetime=?,
 		   ext_event_ts = CASE WHEN COALESCE(ext_sub,'') = COALESCE(?,'') THEN MAX(ext_event_ts, ?) ELSE ? END,
+		   ext_account = CASE WHEN COALESCE(ext_sub,'') = COALESCE(?,'') AND ? = '' THEN ext_account ELSE ? END,
+		   ext_account_guessed = CASE WHEN COALESCE(ext_sub,'') = COALESCE(?,'') AND ? = '' THEN ext_account_guessed ELSE 0 END,
 		   ext_sub=?, ext_customer=?
 		 WHERE tier_id=? AND user_id=?`,
 		e.Status, e.PaidUntil, e.GraceDeadline, e.Lifetime,
 		nullable(e.ExtSub), e.EventTS, e.EventTS,
-		nullable(e.ExtSub), nullable(e.ExtCustomer), e.TierID, e.UserID); err != nil {
+		nullable(e.ExtSub), e.Account, e.Account, nullable(e.ExtSub), e.Account, nullable(e.ExtSub), nullable(e.ExtCustomer), e.TierID, e.UserID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -2863,6 +2831,11 @@ func (db *DB) listTiers(userID string, isAdmin bool) ([]Tier, error) {
 				return nil, err
 			}
 			out[i].KeyLost = minted[i] && len(out[i].Have) == 0
+			if out[i].Mine && out[i].Wrapped != "" {
+				if out[i].Needs, err = db.tierNeeds(out[i].ID); err != nil {
+					return nil, err
+				}
+			}
 		} else if out[i].Members, err = db.publicTierMemberIDs(out[i].ID, out[i].Visibility); err != nil {
 			return nil, err
 		}
