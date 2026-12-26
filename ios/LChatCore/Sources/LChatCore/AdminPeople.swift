@@ -92,21 +92,24 @@ extension LChatAPI {
         return (try? JSONDecoder().decode(T.self, from: data), false)
     }
 
-    func adminChange(_ path: String, _ body: [String: Any]) async -> AdminOutcome {
+    func adminChange(_ path: String, _ body: [String: Any]) async -> AdminOutcome { await adminSend(path, body).outcome }
+
+    /// The same, with what came back.
+    func adminSend(_ path: String, _ body: [String: Any]?) async -> (outcome: AdminOutcome, reply: Data?) {
         guard let url = URL(string: path, relativeTo: baseURL),
-              let data = try? JSONSerialization.data(withJSONObject: body) else { return .failed }
+              let data = try? JSONSerialization.data(withJSONObject: body ?? [:]) else { return (.failed, nil) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         req.httpBody = data
-        guard let (reply, resp) = try? await session.data(for: req) else { return .failed }
+        guard let (reply, resp) = try? await session.data(for: req) else { return (.failed, nil) }
         switch (resp as? HTTPURLResponse)?.statusCode {
-        case 200: return .ok
+        case 200: return (.ok, reply)
         case 409:
             struct Why: Decodable { let error: String? }
-            return .refused((try? JSONDecoder().decode(Why.self, from: reply))?.error ?? "")
-        default: return .failed
+            return (.refused((try? JSONDecoder().decode(Why.self, from: reply))?.error ?? ""), reply)
+        default: return (.failed, reply)
         }
     }
 

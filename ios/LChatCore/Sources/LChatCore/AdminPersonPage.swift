@@ -13,7 +13,6 @@ struct AdminPersonPage<Face: View>: View {
 
     @StateObject private var acts = AdminActs()
     @State private var link: String?
-    @State private var copied = false
 
     var body: some View {
         if let p = model.person(id) {
@@ -78,14 +77,8 @@ struct AdminPersonPage<Face: View>: View {
 
     @ViewBuilder private func invited(_ p: AdminPerson) -> some View {
         Section {
-            if let link, let url = URL(string: link) {
-                Text(link).font(.footnote.monospaced()).lineLimit(3).truncationMode(.middle).textSelection(.enabled)
-                    .accessibilityHidden(true) // the two below say it
-                ShareLink(item: url) { Label("Share invite link", systemImage: "square.and.arrow.up").foregroundStyle(.tint) }
-                Button {
-                    copy(link)
-                    copied = true
-                } label: { Label(copied ? "Copied" : "Copy link", systemImage: copied ? "checkmark" : "doc.on.doc").foregroundStyle(.tint) }
+            if let link {
+                AdminLinkRows(link: link)
             } else if model.canResend(p) {
                 AdminButton(AdminWords.resend) {
                     acts.act {
@@ -103,14 +96,5 @@ struct AdminPersonPage<Face: View>: View {
     private func change(_ p: AdminPerson, admin: Bool) async -> String {
         let problem = await model.setAdmin(p, admin)
         return problem.isEmpty ? (admin ? AdminWords.made(p.name) : AdminWords.undone(p.name)) : problem
-    }
-
-    private func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.string = text
-        #endif
     }
 }

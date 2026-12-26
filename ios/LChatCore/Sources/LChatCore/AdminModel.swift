@@ -8,9 +8,11 @@ public final class AdminModel: ObservableObject {
     struct Asking: Decodable {
         let id: String
         var blob: String?
+        var link_label: String?
+        var created_at: Int64?
     }
     /// What an admin sees of someone asking to join: sealed to them alone.
-    private struct Intro: Decodable { let name: String? }
+    private struct Intro: Decodable { let name: String?, note: String? }
 
     public enum State: Equatable { case loading, ready, failed, gone }
 
@@ -21,8 +23,15 @@ public final class AdminModel: ObservableObject {
     @Published var reports: [AdminReport] = []
     var open: [AdminReport] { reports.filter(\.isOpen) }
     var closing = AdminClosing()
+    /// What's done about them, and about the links, is in AdminLinks.swift.
+    @Published var asks: [AdminAsk] = []
+    @Published var links: AdminLinks?
+    @Published var linksFailed = false
+    var linksTurn = 0
+    var moved: [String: String] = [:]
+    @Published var newLink = AdminNewLink()
     /// The names of those asking, "" for one this admin can't open.
-    @Published public private(set) var asking: [String] = []
+    public var asking: [String] { asks.map(\.name) }
     @Published private(set) var levels: [(id: String, name: String, members: [String])] = []
 
     public let store: ThreadStore
@@ -101,21 +110,22 @@ public final class AdminModel: ObservableObject {
         // A report's words never change, so they're only opened once.
         let read = Dictionary(reports.map { ($0.id, $0.content) }, uniquingKeysWith: { a, _ in a }).compactMapValues { $0 }
         let opened = await Task.detached(priority: .userInitiated) {
-            (AdminUserRow.open(rows, key: key, nicknames: names, me: me), requests.map { Self.name(of: $0, priv: priv, pq: pq) },
+            (AdminUserRow.open(rows, key: key, nicknames: names, me: me), requests.map { Self.open($0, priv: priv, pq: pq) },
              filed.map { $0.opened(read[$0.id], priv: priv, pq: pq) })
         }.value
         guard mine == turn else { return }
         people = opened.0
-        asking = opened.1
+        asks = opened.1
         reports = opened.2
         // The levels are only words beside a name, so losing them isn't a failure.
         if let t { levels = (t.tiers ?? []).map { ($0.id, $0.name ?? "", $0.members ?? []) } }
         state = .ready
     }
 
-    nonisolated private static func name(of q: Asking, priv: String, pq: String?) -> String {
-        guard let blob = q.blob, !blob.isEmpty, let plain = try? ECIES.open(sealedB64: blob, privPkcs8B64: priv, pqSeedB64: pq) else { return "" }
-        return (try? JSONDecoder().decode(Intro.self, from: plain))?.name ?? ""
+    nonisolated private static func open(_ q: Asking, priv: String, pq: String?) -> AdminAsk {
+        let plain = (q.blob ?? "").isEmpty ? nil : try? ECIES.open(sealedB64: q.blob!, privPkcs8B64: priv, pqSeedB64: pq)
+        let intro = plain.flatMap { try? JSONDecoder().decode(Intro.self, from: $0) }
+        return AdminAsk(id: q.id, name: intro?.name ?? "", note: intro?.note ?? "", locked: intro == nil, via: q.link_label ?? "", createdAt: q.created_at ?? 0)
     }
 
     // MARK: changes
@@ -186,13 +196,26 @@ public final class AdminModel: ObservableObject {
     /// A new link for someone who hasn't used theirs. One into a chat of this
     /// admin's has to carry that chat's key, so it's sealed into the invite again.
     func resend(_ p: AdminPerson) async -> String? {
-        guard let api, canResend(p) else { return nil }
+        guard canResend(p) else { return nil }
+        return await mint(for: p)
+    }
+
+    /// An invite for somebody who'll be an admin when they join.
+    func inviteAdmin() async -> String? {
+        let link = await mint(for: nil)
+        if link != nil { await load() }
+        return link
+    }
+
+    /// For one person who has an invite already, or a new admin.
+    private func mint(for p: AdminPerson?) async -> String? {
+        guard let api else { return nil }
         let t = InviteCrypto.randomSecret()
         let made = await Task.detached(priority: .userInitiated) { try? InviteCrypto.derive(t) }.value
         guard let made else { return nil }
         // A sealed space's name opens with a key that rides in the link too.
         let b = await SealedBrandingResolver.linkKey(api: api, userPrivPkcs8B64: store.instance.userPriv)
-        if let dm = dm(with: p) {
+        if let p, let dm = dm(with: p) {
             // The name they chose rides in the link they open, never this
             // admin's private one for them.
             var sealed = ["threadKey": dm.threadKeyB64]
@@ -206,7 +229,7 @@ public final class AdminModel: ObservableObject {
             store.rememberInviteBindKey(uid: p.id, bindKey: made.bindKey)
             return buildInviteLink(origin: store.instance.origin, shortLinks: await api.shortLinksLive(), t: t, name: p.label, b: b, hintsSealed: true)
         }
-        guard await api.adminChange("/api/admin/key-invites", ["label": "", "user_id": p.id, "id": made.id, "wrapped": "", "claim_hash": made.claimHash, "agent": false, "grants_admin": false]) == .ok
+        guard await api.adminChange("/api/admin/key-invites", ["label": "", "user_id": p?.id ?? "", "id": made.id, "wrapped": "", "claim_hash": made.claimHash, "agent": false, "grants_admin": p == nil]) == .ok
         else { return nil }
         return buildInviteLink(origin: store.instance.origin, shortLinks: await api.shortLinksLive(), t: t, b: b)
     }

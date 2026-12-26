@@ -325,8 +325,9 @@ Frontend module layout:
   `test/adminwords-native.test.mjs`), `AdminPeople.swift` (the list of everyone),
   `AdminModel.swift` (what's read, and each change), `AdminPages.swift` and
   `AdminPersonPage.swift` (the pages), `AdminReports.swift` (reports, and a warning
-  that's sent once) with its words and pages beside it, `AdminActs.swift` (asking
-  first, and saying how it went), and the iPhone's `AdminScreen.swift`. A
+  that's sent once) and `AdminLinks.swift` (who's asking to join, the join links,
+  and who can invite), each with its words and pages beside it, `AdminActs.swift`
+  (asking first, and saying how it went), and the iPhone's `AdminScreen.swift`. A
   topic without a page of its own still opens the web's panel. On the Mac it's in
   Settings: `MacSettingsWindow.swift` (the window, and `MacSettingsRoute` to open
   it at a page), `MacAdminSpace.swift` (one space), and `AdminSpaces.swift` (which

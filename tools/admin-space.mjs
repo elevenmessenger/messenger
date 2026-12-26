@@ -64,9 +64,9 @@ for (const [from, category] of [[dara, "spam"], [chidi, "harassment"]]) {
 }
 sql(`UPDATE reports SET thread_id='${thread_id}'`); // only somebody in it could have said so
 const { id: link } = await post("/api/admin/join-links", { label: "Newsletter" }, ben.token);
-for (const name of ["Grace", "Hugo"]) {
+for (const [name, note] of [["Grace", "I sang alto with the old choir."], ["Hugo", ""]]) {
   const kp = await C.generateUserKeypair();
-  await post(`/api/join-link/${link}/knock`, { public_key: kp.publicKey, blobs: [{ admin_id: aoife.id, blob: await C.sealForPub(you.publicKey, { v: 1, name, note: "" }) }] });
+  await post(`/api/join-link/${link}/knock`, { public_key: kp.publicKey, blobs: [{ admin_id: aoife.id, blob: await C.sealForPub(you.publicKey, { v: 1, name, note }) }] });
   sql("UPDATE join_requests SET created_at = created_at - 60"); // the oldest is first
 }
 for (const [name, who] of [["Sopranos", [dara, finn]], ["Committee", [ben, chidi]]]) {

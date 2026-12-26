@@ -1,7 +1,7 @@
 import Foundation
 
 // 🤖 The space, as far as Admin can tell. Whatever isn't in `gets` fails.
-// AdminModelTests and AdminReportTests ask it things.
+// AdminModelTests, AdminReportTests and AdminLinkTests ask it things.
 final class AdminServer: URLProtocol {
     nonisolated(unsafe) static var gets: [String: Any] = [:]
     nonisolated(unsafe) static var status: [String: Int] = [:]
@@ -10,7 +10,9 @@ final class AdminServer: URLProtocol {
     nonisolated(unsafe) static var asks = 0
     /// Taken, but the answer never comes back.
     nonisolated(unsafe) static var silent: Set<String> = []
-    static func reset() { (gets, status, refuse, posts, asks, silent) = ([:], [:], [:], [], 0, []) }
+    /// What a POST is answered with, when it's more than "ok".
+    nonisolated(unsafe) static var replies: [String: Any] = [:]
+    static func reset() { (gets, status, refuse, posts, asks, silent, replies) = ([:], [:], [:], [], 0, [], [:]) }
     static func all(_ path: String) -> [[String: Any]] { posts.filter { $0.path == path }.map(\.body) }
     static func sent(_ path: String) -> [String: Any]? { posts.last { $0.path == path }?.body }
 
@@ -32,6 +34,7 @@ final class AdminServer: URLProtocol {
                 client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
                 return
             }
+            if let more = Self.replies[path] { reply = more }
             if let why = Self.refuse[path] { (code, reply) = (409, ["error": why]) }
         } else {
             Self.asks += 1
