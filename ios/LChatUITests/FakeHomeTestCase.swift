@@ -16,10 +16,14 @@ class FakeHomeTestCase: XCTestCase {
 
     private var home: String { ProcessInfo.processInfo.environment["FAKE_HOME"] ?? "" }
 
+    static let key = String(repeating: "A", count: 43) // opens the made-up accounts' lists
+
     /// `key`: an account this phone can open, rather than a locked one.
-    func launch(_ token: String, key: String? = nil) {
+    /// `spaces`: the ones on this phone, as JSON of [SavedInstance].
+    func launch(_ token: String, key: String? = nil, spaces: String? = nil) {
         app = XCUIApplication()
         app.launchEnvironment["LCHAT_TEST_HOME_KEY"] = key
+        app.launchEnvironment["LCHAT_TEST_SPACES"] = spaces
         app.launchEnvironment["LCHAT_HOME_BASE"] = home
         app.launchEnvironment["LCHAT_TEST_HOME_TOKEN"] = token
         if look == "largest" {
