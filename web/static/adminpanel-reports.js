@@ -264,8 +264,11 @@ export function reportsSection({ bridge, section, statusLine, flash, fitHeight }
     "joinlink.resumed": "resumed a join link",
     "joinlink.revoked": "deleted a join link",
     "joinlink.rotated": "gave a join link a new address",
+    "joinlink.approval.auto": "set a join link to let anyone in",
+    "joinlink.approval.manual": "set a join link so an admin lets each person in",
     "join.approved": "let __S__ in from a join link",
     "join.declined": "declined a request to join",
+    "join.auto": "came in from a join link",
     "admin.added": "made __S__ an admin",
     "admin.removed": "removed __S__ as an admin",
   };
@@ -288,7 +291,8 @@ export function reportsSection({ bridge, section, statusLine, flash, fitHeight }
       const self = en.action === "admin.removed" && en.actor_id === en.subject_id;
       const what = (self ? "stopped being an admin" : AUD_VERBS[en.action] || en.action).replace("__S__", en.subject_name || "a member");
       const line = document.createElement("span");
-      line.textContent = `${en.actor_name} ${what}` + (en.detail && en.action === "report.resolved" ? ` (${en.detail})` : "");
+      const who = en.action === "join.auto" ? en.subject_name || "A member" : en.actor_name;
+      line.textContent = `${who} ${what}` + (en.detail && en.action === "report.resolved" ? ` (${en.detail})` : "");
       const when = document.createElement("span");
       when.className = "admin-report-when";
       when.textContent = fmtWhen(en.ts);

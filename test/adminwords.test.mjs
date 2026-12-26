@@ -24,6 +24,18 @@ test("aboutWho counts people, not reports or names", () => {
   assert.equal(W.aboutWho([p("a", "Finn"), p("b", "Finn"), p("c", "Dara")]), "About Finn and 2 others");
 });
 
+test("what they pay is only mentioned when they do", () => {
+  const levels = [{ id: "a", paying: ["finn"] }, { id: "b" }];
+  assert.ok(W.paying(levels, "finn"));
+  assert.ok(!W.paying(levels, "dara") && !W.paying(null, "finn"));
+  const said = "Their payments for access levels stop straight away. Nothing is refunded automatically. This can’t be undone.";
+  for (const ask of [W.ASK.remove, W.ASK.ban]) {
+    assert.ok(ask("Finn", true).body.endsWith(". " + said));
+    assert.ok(!/pay|refund/.test(ask("Finn", false).body));
+    assert.equal(ask("Finn", true).body.replace("Their payments for access levels stop straight away. Nothing is refunded automatically. ", ""), ask("Finn").body);
+  }
+});
+
 test("how long ago goes by the calendar", () => {
   assert.equal(W.invitedAgo(ago(0, 8), NOW), "Invited today");
   assert.equal(W.invitedAgo(ago(1, 23), NOW), "Invited yesterday");

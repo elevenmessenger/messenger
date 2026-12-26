@@ -153,7 +153,7 @@ export const peopleBridge = {
   // The levels, and who's in each.
   levels: async () => {
     await verbs.loadTiers();
-    return tiers.map((t) => ({ id: t.id, name: t.name, members: t.members || [] }));
+    return tiers.map((t) => ({ id: t.id, name: t.name, members: t.members || [], paying: t.paying || [] }));
   },
   // Reports and the audit log (issue #578). The Admin app is pure UI;
   // everything key- or name-shaped happens here. Each report's content is

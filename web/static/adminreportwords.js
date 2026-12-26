@@ -69,8 +69,11 @@ export const DEEDS = {
   "joinlink.resumed": "resumed a join link",
   "joinlink.revoked": "deleted a join link",
   "joinlink.rotated": "gave a join link a new address",
+  "joinlink.approval.auto": "set a join link to let anyone in",
+  "joinlink.approval.manual": "set a join link so an admin lets each person in",
   "join.approved": "let __S__ in from a join link",
   "join.declined": "declined a request to join",
+  "join.auto": "came in from a join link", // no admin did it, so it's said of who came in
   "admin.added": "made __S__ an admin",
   "admin.removed": "removed __S__ as an admin",
 };
@@ -78,5 +81,6 @@ export function deedLine(e) {
   const self = e.action === "admin.removed" && e.actor_id === e.subject_id;
   // A function, so a name with "$&" in it stays as it is.
   const did = (self ? "stopped being an admin" : DEEDS[e.action] || e.action).replace("__S__", () => e.subject_name || "a member");
-  return `${e.actor_name} ${did}` + (e.action === "report.resolved" && OUTCOMES[e.detail] ? ". " + OUTCOMES[e.detail] : "");
+  const who = e.action === "join.auto" ? e.subject_name || "A member" : e.actor_name;
+  return `${who} ${did}` + (e.action === "report.resolved" && OUTCOMES[e.detail] ? ". " + OUTCOMES[e.detail] : "");
 }

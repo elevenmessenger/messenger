@@ -124,7 +124,7 @@ export function reportPage({ bridge, reload, redraw }) {
     // Someone who has gone can't be warned or removed, and nobody does either
     // to themselves here.
     const them = !r.reported_gone && !data.all.some((p) => p.me && p.id === r.reported_id);
-    const levels = r.reported_gone ? [] : data.levels.filter((l) => l.members.includes(r.reported_id));
+    const levels = r.reported_gone ? [] : data.levels.filter((l) => l.members.includes(r.reported_id)), pays = W.paying(levels, r.reported_id);
     const asks = (key, title, sub, words, run) => row({ key, title, sub, danger: true, onclick: () => ask(key, words, run) });
     return [head(R.DO), rows([
       row({ key: "close", title: R.CLOSE, onclick: async () => {
@@ -136,8 +136,8 @@ export function reportPage({ bridge, reload, redraw }) {
       them && r.in_group && !isDone(r, "removed_thread") && asks("group", R.fromGroup(r.group_name), null, { body: `Remove ${r.reported_name} from ${r.group_name}?`, yes: R.fromGroup(r.group_name), danger: true },
         act(r, "removed_thread", () => bridge.removeFromThread(r.thread_id, r.reported_id))),
       levels.length > 0 && row({ key: "level", title: R.LEVEL, danger: true, onclick: () => level(r, levels) }),
-      them && asks("remove", W.REMOVE, W.REMOVE_SUB, W.ASK.remove(r.reported_name), act(r, "removed_space", removal(r, false))),
-      them && asks("ban", W.BAN, W.BAN_SUB, W.ASK.ban(r.reported_name), act(r, "banned", removal(r, true))),
+      them && asks("remove", W.REMOVE, W.REMOVE_SUB, W.ASK.remove(r.reported_name, pays), act(r, "removed_space", removal(r, false))),
+      them && asks("ban", W.BAN, W.BAN_SUB, W.ASK.ban(r.reported_name, pays), act(r, "banned", removal(r, true))),
     ].filter(Boolean))];
   };
 
