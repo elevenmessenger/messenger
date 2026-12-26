@@ -390,7 +390,7 @@ final class AdminSpaceTests: XCTestCase {
             return real?(path, body, raw, url)
         }
         said = await m.startWithNewKey()
-        XCTAssertEqual(said, AdminSpaceWords.fixDone)
+        XCTAssertEqual(said, AdminSpaceWords.fixMade)
         let grant = try XCTUnwrap((AdminServer.sent("/api/instance-key")?["grants"] as? [[String: String]])?.first)
         XCTAssertEqual(grant["user_id"], "aoife")
         let made = try ECIES.unwrap(wrappedB64: grant["wrapped"]!, privPkcs8B64: me.priv)
@@ -404,8 +404,17 @@ final class AdminSpaceTests: XCTestCase {
             if path == "/api/admin/instance-key/reset" { AdminServer.gets["/api/instance-key"] = ["wrapped": "", "have": ["ben"]] as [String: Any] }
             return nil
         }
-        _ = await m.startWithNewKey()
+        said = await m.startWithNewKey()
+        XCTAssertEqual(said, AdminSpaceWords.fixMade)
         XCTAssertNil(AdminServer.sent("/api/instance-key"))
         XCTAssertNil(AdminServer.sent("/api/admin/branding/seal"))
+
+        // Nobody has one, and this one couldn't be left with the space.
+        AdminServer.does = { path, _, _, _ in
+            if path == "/api/admin/instance-key/reset" { AdminServer.gets["/api/instance-key"] = ["wrapped": "", "have": []] as [String: Any] }
+            return path == "/api/instance-key" ? 500 : nil
+        }
+        said = await m.startWithNewKey()
+        XCTAssertEqual(said, AdminSpaceWords.fixDone)
     }
 }

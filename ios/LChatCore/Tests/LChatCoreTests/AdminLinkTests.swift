@@ -93,6 +93,18 @@ final class AdminLinkTests: XCTestCase {
         XCTAssertTrue(m.asks.isEmpty)
     }
 
+    /// Not the copy this device read when it opened: an admin may have started a new one since.
+    func testTheyGetTheKeyAsItIsNow() async throws {
+        let m = try await model(), grace = ECIES.generateUserKeypair(), now = ECIES.randomAESKey()
+        AdminServer.replies["/api/admin/join-requests/q1/approve"] = ["user_id": "grace", "public_key": grace.pub]
+        AdminServer.gets["/api/instance-key"] = try ["wrapped": ECIES.wrap(rawKey: now, recipientPubB64: mine.pub), "have": ["aoife"]] as [String: Any]
+        let said = await m.decide(m.asks[0], letIn: true)
+        XCTAssertEqual(said, "")
+        let grant = try XCTUnwrap((AdminServer.sent("/api/instance-key")?["grants"] as? [[String: String]])?.first)
+        XCTAssertEqual(grant["user_id"], "grace")
+        XCTAssertEqual(try ECIES.unwrap(wrappedB64: grant["wrapped"]!, privPkcs8B64: grace.priv), now)
+    }
+
     func testSomebodyElseAnsweredFirst() async throws {
         let m = try await model(), q = m.asks[0]
         AdminServer.refuse["/api/admin/join-requests/q1/approve"] = "already decided"

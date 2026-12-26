@@ -204,11 +204,14 @@ extension AdminModel {
     /// where everybody uses an app nobody would. This one makes it now.
     func startWithNewKey() async -> String {
         guard let api, await api.adminChange("/api/admin/instance-key/reset", [:]) == .ok else { return AdminWords.failed }
-        if let now = await api.instanceKeyStatus(), now.wrapped == nil, now.have.isEmpty {
+        let now = await api.instanceKeyStatus()
+        var made = now.map { $0.wrapped != nil || !$0.have.isEmpty } ?? false // by somebody else, just now
+        if now != nil, !made {
             let raw = ECIES.randomAESKey(), me = store.instance
             let called = person(store.myUserId)?.label ?? ""
             if let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: me.userPub),
                await api.grantInstanceKey([["user_id": store.myUserId, "wrapped": wrapped]]) {
+                made = true
                 let name = called.isEmpty ? me.screenName : called
                 if !name.isEmpty, let mine = try? GroupKey(rawKey: raw).encryptJSON(name) { await api.postLabel(labelBlob: mine) }
                 await branding?.underNewKey()
@@ -216,7 +219,7 @@ extension AdminModel {
         }
         await store.refresh()
         await load()
-        return AdminSpaceWords.fixDone
+        return made ? AdminSpaceWords.fixMade : AdminSpaceWords.fixDone
     }
 }
 
