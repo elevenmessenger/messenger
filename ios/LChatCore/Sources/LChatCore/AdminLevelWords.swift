@@ -37,13 +37,14 @@ enum AdminLevelWords {
     }
 
     static let noKey = "Waiting for their key"
+    static let stops = "Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically."
     static let takeOut = "Remove from this level"
     /// What to ask first, or nothing when there's nothing to ask. `only`: nobody
     /// else has the key, and a level is never given a second one.
     static func askTakeOut(_ name: String, only: Bool, paid: Bool) -> AdminWords.Question? {
         guard only || paid else { return nil }
         let why = [only ? "Nobody else has the key to it yet, so it could never be used again." : nil,
-                   paid ? "Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically." : nil].compactMap { $0 }
+                   paid ? stops : nil].compactMap { $0 }
         return AdminWords.Question(title: "Remove \(name) from this level?", body: why.joined(separator: " "), yes: takeOut, destructive: true)
     }
 

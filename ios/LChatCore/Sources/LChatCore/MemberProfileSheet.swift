@@ -29,6 +29,7 @@ public struct MemberProfileSheet<AvatarView: View>: View {
     @State private var removeProblem: String?
     @State private var confirmRemove = false
     @State private var confirmBan = false
+    @State private var pays = false
     @FocusState private var draftFocused: Bool
 
     public init(store: ThreadStore, uid: String,
@@ -192,6 +193,7 @@ public struct MemberProfileSheet<AvatarView: View>: View {
                     }
                 }
                 .padding(.top, 6)
+                .task { pays = await store.membershipTiers().contains { $0.paid(by: uid) } }
             }
         }
         .sheet(isPresented: $showReport) {
@@ -290,8 +292,8 @@ public struct MemberProfileSheet<AvatarView: View>: View {
         }
     }
 
-    private var askRemove: AdminWords.Question { AdminWords.askRemove(shownName.isEmpty ? "them" : shownName) }
-    private var askBan: AdminWords.Question { AdminWords.askBan(shownName.isEmpty ? "them" : shownName) }
+    private var askRemove: AdminWords.Question { AdminWords.askRemove(shownName.isEmpty ? "them" : shownName, pays: pays) }
+    private var askBan: AdminWords.Question { AdminWords.askBan(shownName.isEmpty ? "them" : shownName, pays: pays) }
 
     private func removeButton(_ title: String, _ sub: String, _ run: @escaping () -> Void) -> some View {
         Button(role: .destructive, action: run) {

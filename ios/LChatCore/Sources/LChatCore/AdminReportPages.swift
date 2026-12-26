@@ -146,8 +146,8 @@ struct AdminReportPage<Face: View>: View {
                 }
             }
             if them {
-                AdminButton(AdminWords.remove, AdminWords.removeSub, danger: true) { acts.ask(AdminWords.askRemove(who)) { await model.removePerson(r, ban: false) } }
-                AdminButton(AdminWords.ban, AdminWords.banSub, danger: true) { acts.ask(AdminWords.askBan(who)) { await model.removePerson(r, ban: true) } }
+                AdminButton(AdminWords.remove, AdminWords.removeSub, danger: true) { acts.ask(AdminWords.askRemove(who, pays: model.pays(r.reported_id))) { await model.removePerson(r, ban: false) } }
+                AdminButton(AdminWords.ban, AdminWords.banSub, danger: true) { acts.ask(AdminWords.askBan(who, pays: model.pays(r.reported_id))) { await model.removePerson(r, ban: true) } }
             }
         } header: { AdminHead(AdminReportWords.doing) }
     }
@@ -166,6 +166,7 @@ struct AdminReportPage<Face: View>: View {
             }
             .pickerStyle(.inline)
             .labelsHidden()
+            if model.levels.contains(where: { $0.id == level && $0.paid(by: r.reported_id) }) { Text(AdminLevelWords.stops) }
         } run: { await model.removeLevel(level, r) }
     }
 }
