@@ -110,6 +110,7 @@ import XCTest
     }
 
     private func openSpace() {
+        // It has its name once it's been opened.
         let row = app.staticTexts.matching(NSPredicate(format: "label IN {'Harbour Choir', 'Unnamed space'}")).firstMatch
         // In the largest text it's below the fold.
         for _ in 0..<20 where !(row.waitForExistence(timeout: 2) && row.isHittable) { app.swipeUp(velocity: .slow) }

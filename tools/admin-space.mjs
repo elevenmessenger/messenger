@@ -38,7 +38,8 @@ const member = async (name) => {
   return { id, token, kp };
 };
 
-await post("/api/admin/settings", { group_name: "Harbour Choir", setup_complete: true });
+await post("/api/admin/settings", { setup_complete: true });
+await post("/api/admin/group", { name: "Harbour Choir" });
 const ben = await member("Ben"), chidi = await member("Chidi"), dara = await member("Dara"), finn = await member("Finn");
 sql(`UPDATE users SET role='admin' WHERE id='${ben.id}'`);
 sql(`UPDATE users SET invited_by='${ben.id}' WHERE id IN ('${chidi.id}','${finn.id}')`);

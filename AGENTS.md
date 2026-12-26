@@ -325,7 +325,10 @@ Frontend module layout:
   `test/adminwords-native.test.mjs`), `AdminPeople.swift` (the list of everyone),
   `AdminModel.swift` (what's read, and each change), `AdminPages.swift` and
   `AdminPersonPage.swift` (the pages), and the iPhone's `AdminScreen.swift`. A
-  topic without a page of its own still opens the web's panel.
+  topic without a page of its own still opens the web's panel. On the Mac it's in
+  Settings: `MacSettingsWindow.swift` (the window, and `MacSettingsRoute` to open
+  it at a page), `MacAdminSpace.swift` (one space), and `AdminSpaces.swift` (which
+  spaces this person runs, and what's waiting in each).
 - 🤖 Letting a new device in, natively: `HomeApprovalModels.swift` (the
   exchange and its inbox), `HomeApprovalViews.swift` (the screen, an iPhone
   sheet) and `ios/LChatMac/MacApprovalWindow.swift` (the Mac's own window and
@@ -959,6 +962,7 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  StockChatFeed in a simulator over a fake model.
 ./tools/dev test admin [look…]     # The iPhone's Admin over a real local space (tools/admin-space.mjs), in light,
                                    #  dark and the largest text. LCHAT_SHOTS=<folder> keeps pictures.
+./tools/dev test admin mac [look]  # The same space in the Mac's Settings window, in light and dark.
 ./tools/dev test locked [ios|mac]  # The locked + approval screens over a fake home (tools/fake-home.mjs):
                                    #  taps + Apple's accessibility audit in a simulator,
                                    #  an off-screen window on the Mac. LCHAT_SHOTS=<folder>

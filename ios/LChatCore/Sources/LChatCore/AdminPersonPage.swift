@@ -25,15 +25,23 @@ struct AdminPersonPage<Face: View>: View {
                 Section {
                     HStack(spacing: 16) {
                         face(p, 56).accessibilityHidden(true)
-                        Text(p.joined ? AdminWords.cameBy(p) : AdminWords.waitingLine(p))
-                            .foregroundStyle(.quiet)
-                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            #if os(macOS)
+                            Text(p.name).font(.headline) // the title is small there
+                            #endif
+                            let line = p.joined ? AdminWords.cameBy(p) : AdminWords.waitingLine(p)
+                            if !line.isEmpty { Text(line).foregroundStyle(.quiet) }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if !said.isEmpty { Section { Text(said) } }
                 if p.joined { joined(p) } else { invited(p) }
             }
             .formStyle(.grouped)
+            #if os(macOS)
+            .buttonStyle(.plain) // rows, as on the iPhone, not a stack of buttons
+            #endif
             // While something is being done the page stays as it is and its
             // buttons do nothing, so the answer is always seen.
             .allowsHitTesting(!busy)
@@ -86,11 +94,11 @@ struct AdminPersonPage<Face: View>: View {
             if let link, let url = URL(string: link) {
                 Text(link).font(.footnote.monospaced()).lineLimit(3).truncationMode(.middle).textSelection(.enabled)
                     .accessibilityHidden(true) // the two below say it
-                ShareLink(item: url) { Label("Share invite link", systemImage: "square.and.arrow.up") }
+                ShareLink(item: url) { Label("Share invite link", systemImage: "square.and.arrow.up").foregroundStyle(.tint) }
                 Button {
                     copy(link)
                     copied = true
-                } label: { Label(copied ? "Copied" : "Copy link", systemImage: copied ? "checkmark" : "doc.on.doc") }
+                } label: { Label(copied ? "Copied" : "Copy link", systemImage: copied ? "checkmark" : "doc.on.doc").foregroundStyle(.tint) }
             } else if model.canResend(p) {
                 button(AdminWords.resend) {
                     act {

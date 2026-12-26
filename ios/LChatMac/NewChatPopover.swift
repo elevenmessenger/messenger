@@ -29,6 +29,7 @@ struct NewChatPopover: View {
     // reset (or re-opened) pane.
     @State private var inviteGen = 0
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
     private var accent: Color { ChatTheme.classic.accent.resolved(scheme) }
 
     @State private var search = ""
@@ -160,8 +161,7 @@ struct NewChatPopover: View {
                         }
                         // The Admin app is system-scope (never in personalApps);
                         // admins get its row here all the same — the discoverable
-                        // way in beyond /admin. Same open action, popover closes
-                        // into the thread via onCreated like every app row.
+                        // way in beyond /admin. It opens in Settings.
                         // Deliberately exempt from the apps gate.
                         if adminVisible {
                             appRow(("admin", "Admin", "🛠️"))
@@ -369,6 +369,10 @@ struct NewChatPopover: View {
 
     private func appRow(_ entry: (id: String, title: String, glyph: String)) -> some View {
         Button {
+            if entry.id == "admin" {
+                dismiss()
+                return MacSettingsRoute.shared.show(.space(store.instance.id))
+            }
             busy = true
             error = nil
             Task {

@@ -1,0 +1,185 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import Eleven
+@testable import LChatCore
+
+// 🤖 Settings with a space this person runs, in the app's real Settings window
+// over a real space (tools/admin-space.mjs), pressed the way VoiceOver does.
+// AdminUITests is the iPhone's. Run through `./tools/dev test admin mac`;
+// without its space this skips. It refuses to run in any host but the isolated
+// one, and what it joins is kept in memory (Keychain.testItems).
+@MainActor
+final class AdminMacTests: MacScreenTestCase {
+    private var space: String { ProcessInfo.processInfo.environment["ADMIN_SPACE"] ?? "" }
+    private var look: String { ProcessInfo.processInfo.environment["LOOK"] ?? "light" }
+    private var app: MacAppState!
+
+    override func setUp() async throws {
+        try XCTSkipIf(space.isEmpty, "Run ./tools/dev test admin mac.")
+        XCTAssertTrue(Bundle.main.bundleIdentifier?.hasSuffix(".feedtest") == true, "never over a real sign-in")
+        Keychain.testItems = [:]
+    }
+
+    override func tearDown() async throws {
+        window?.close()
+        window = nil
+        if let app, let chat = app.chats.first(where: { $0.url.contains("127.0.0.1") || $0.url.contains("localhost") }) { app.remove(chat) }
+        UserDefaults.standard.removeObject(forKey: "admin_spaces")
+        app = nil
+    }
+
+    private func get(_ path: String) async throws -> String {
+        let (data, _) = try await URLSession.shared.data(from: XCTUnwrap(URL(string: space + path)))
+        return String(decoding: data, as: UTF8.self)
+    }
+    private func db(_ q: String, _ want: String, line: UInt = #line) async throws {
+        var got = ""
+        for _ in 0..<50 {
+            got = try await get("/sql?q=" + XCTUnwrap(q.addingPercentEncoding(withAllowedCharacters: .alphanumerics)))
+            if got == want { return }
+            await pause(0.1)
+        }
+        XCTAssertEqual(got, want, line: line)
+    }
+    private func gone(_ text: String, line: UInt = #line) async {
+        for _ in 0..<80 {
+            if !items().contains(where: { $0.words.contains(text) }) { return }
+            await pause(0.1)
+        }
+        XCTFail("“\(text)” is still there", line: line)
+    }
+
+    private func closedAsksNothing(_ inst: SavedInstance) async throws {
+        let spaces = AdminSpaces.shared, active = NSApplication.didBecomeActiveNotification
+        MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.people))
+        await see("Aoife")
+        let model = AdminModel.shared(for: app.spaceLives.live(for: inst).store)
+        window.close()
+        await pause(1)
+        XCTAssertFalse(window.isVisible)
+        spaces.asked = [:]
+        let reads = model.turn
+        for _ in 0..<3 { NotificationCenter.default.post(name: active, object: NSApp); await pause(0.4) }
+        XCTAssertEqual(spaces.asked, [:])
+        XCTAssertEqual(model.turn, reads, "the page it was open at read the space")
+
+        // Open again it's where it was, asks once, and not again so soon.
+        MacSettingsRoute.shared.open()
+        await see("Aoife")
+        await pause(0.5)
+        XCTAssertEqual(Set(spaces.asked.keys), [inst.id])
+        let first = spaces.asked
+        for _ in 0..<3 { NotificationCenter.default.post(name: active, object: NSApp); await pause(0.2) }
+        XCTAssertEqual(spaces.asked, first)
+    }
+
+    func testAnAdminSeesToTheirSpace() async throws {
+        // The app's own main window, and Settings before there's a space.
+        for _ in 0..<50 where app == nil {
+            app = NSApp.windows.lazy.compactMap { SpaceWindows.shared.state(for: $0) }.first
+            await pause(0.1)
+        }
+        guard app != nil else { return XCTFail("no main window") }
+        NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua)
+        let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+        MacSettingsRoute.shared.show(.general)
+        for _ in 0..<50 where window == nil {
+            window = NSApp.windows.first { !before.contains(ObjectIdentifier($0)) && $0.isVisible && $0.styleMask.contains(.titled) }
+            await pause(0.1)
+        }
+        XCTAssertNotNil(window, "Settings didn't open")
+        guard window != nil, await see("Advanced") else { return }
+        await pause(0.3)
+        XCTAssertTrue(window.styleMask.contains(.resizable), "it can be made bigger")
+        XCTAssertFalse(items().contains { $0.words.contains("Spaces you run") }, "nobody who runs no space sees this")
+        picture("settings-\(look)", whole: true)
+
+        let inst = try await SpaceClaim.claim(setupLink: try await get("/link"), screenName: "Aoife")
+        app.addInstance(inst)
+        await see("Spaces you run")
+        await see("Harbour Choir")
+
+        // From the space's menu: its first page.
+        MacSettingsRoute.shared.show(.space(inst.id))
+        await see("2 reports")
+        await see("About Finn")
+        await see("Grace and Hugo")
+        XCTAssertEqual(AdminSpaces.shared.waiting, [inst.id: 4])
+        picture("home-\(look)", whole: true)
+
+        await press("People")
+        await see("Named in 2 reports")
+        await see("Invited 3 days ago")
+        await see("Dara")
+        picture("people-\(look)", whole: true)
+
+        await press("Dara")
+        await press("Make an admin")
+        await see("Make Dara an admin?")
+        picture("make-\(look)", whole: true)
+        await press("Make an admin")
+        await see("Dara is an admin now.")
+        try await db("SELECT count(*) FROM users WHERE role='admin'", "3")
+        picture("person-\(look)", whole: true)
+
+        // Another way in, at a person's page, and what isn't native yet.
+        let finn = try await get("/sql?q=" + "SELECT%20DISTINCT%20reported_id%20FROM%20reports")
+        MacSettingsRoute.shared.show(.space(inst.id), at: .person(finn))
+        await see("Invited by Ben")
+        await press("Remove and ban")
+        await see("They could still come back as a new person")
+        await press("Remove and ban")
+        try await db("SELECT count(*) FROM bans", "1")
+        for _ in 0..<50 where !MacSettingsRoute.shared.path.isEmpty { await pause(0.1) }
+        XCTAssertEqual(MacSettingsRoute.shared.path, [], "back to the list it was opened over")
+        await see("People")
+
+        MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.server))
+        await see("Server")
+        await pause(4) // the web's panel
+        picture("panel-\(look)", whole: true)
+
+        // Admin's own thread, in the main window, sends you here.
+        MacSettingsRoute.shared.choose(.general)
+        await gone("Named in")
+        await pause(1)
+        XCTAssertFalse(items().contains { $0.presses && $0.words == "Back" }, "nothing to go back to: \(items().map(\.words))")
+        XCTAssertTrue(window.styleMask.contains(.resizable), "still")
+        XCTAssertEqual(window.standardWindowButton(.zoomButton)?.isEnabled, true)
+        XCTAssertEqual(window.toolbarStyle, .unified)
+        picture("general-\(look)", whole: true)
+
+        // Closed, it asks nothing of any space, however often the app comes forward.
+        try await closedAsksNothing(inst)
+
+        // The card the Mac shows for someone in a chat, with the same two buttons.
+        let settings = window!
+        let store = app.spaceLives.live(for: inst).store
+        let ben = try XCTUnwrap(store.roster.first { store.displayName(for: $0) == "Ben" }).user_id
+        let card = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        card.isReleasedWhenClosed = false
+        card.title = "Card"
+        card.contentViewController = NSHostingController(rootView: MemberProfileSheet(store: store, uid: ben) { _ in EmptyView() })
+        card.makeKeyAndOrderFront(nil)
+        window = card
+        await see("Mute Ben")
+        await pause(0.5)
+        XCTAssertGreaterThan(card.frame.height, 300)
+        picture("card-\(look)")
+        await press("Remove from the space")
+        await see("Remove Ben from this space?")
+        await press("Remove from the space")
+        try await db("SELECT count(*) FROM users WHERE id = '\(ben)'", "0")
+        try await db("SELECT count(*) FROM bans", "1")
+        card.close()
+        window = settings
+
+        // Signed out of the space while it's showing.
+        MacSettingsRoute.shared.show(.space(inst.id))
+        await see("Grace and Hugo")
+        if let chat = app.chats.first(where: { $0.origin?.absoluteString == inst.origin }) { app.remove(chat) }
+        await gone("Spaces you run")
+        XCTAssertEqual(MacSettingsRoute.shared.pane, .general)
+    }
+}

@@ -1698,12 +1698,7 @@ struct NativeFeedView: View {
     // /themes (or a bare/unknown /theme) opens the Settings window, where the
     // theme picker lives — the native equivalent of the web's picker sheet.
     private func openThemeSettings() {
-        NSApp.activate(ignoringOtherApps: true)
-        if NSApp.responds(to: Selector(("showSettingsWindow:"))) {
-            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-        } else {
-            NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-        }
+        MacSettingsRoute.shared.show(.general)
     }
 
     // ---- the Threads list (chat.js paintThreadList / the ▤ Threads row) -----

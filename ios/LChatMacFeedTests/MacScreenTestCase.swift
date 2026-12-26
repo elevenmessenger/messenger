@@ -35,7 +35,9 @@ class MacScreenTestCase: XCTestCase {
             children(e).forEach(walk)
         }
         let app = AXUIElementCreateApplication(getpid())
-        guard let ours = children(app, kAXWindowsAttribute).first(where: { read($0, kAXTitleAttribute) as? String == window.title })
+        // A window with a subtitle has both in its title here.
+        let title = { (e: AXUIElement) in read(e, kAXTitleAttribute) as? String ?? "" }
+        guard let ours = children(app, kAXWindowsAttribute).first(where: { title($0) == window.title || (!window.subtitle.isEmpty && title($0).hasPrefix(window.title) && title($0).hasSuffix(window.subtitle)) })
         else { return [] }
         walk(children(ours).first { role($0) == kAXSheetRole } ?? ours)
         return out
@@ -57,13 +59,18 @@ class MacScreenTestCase: XCTestCase {
         guard let b = items().first(where: { $0.presses && $0.words.hasPrefix(label) }) else {
             return XCTFail("no button “\(label)”", line: line)
         }
-        XCTAssertEqual(AXUIElementPerformAction(b.element, kAXPressAction as CFString), .success, "“\(label)” didn't press", line: line)
+        let said = AXUIElementPerformAction(b.element, kAXPressAction as CFString)
         await pause(0.6) // a sheet's slide
+        // A button that takes its own sheet away can answer with an error.
+        if said != .success, items().contains(where: { CFEqual($0.element, b.element) }) {
+            XCTFail("“\(label)” didn't press: \(said.rawValue)", line: line)
+        }
     }
 
-    /// What's on the window, or on its sheet when one is up.
-    func picture(_ name: String, line: UInt = #line) {
-        guard ProcessInfo.processInfo.environment["SHOTS"] != nil, let view = (window.attachedSheet ?? window).contentView,
+    /// What's on the window, or on its sheet when one is up; whole with its title.
+    func picture(_ name: String, whole: Bool = false, line: UInt = #line) {
+        let content = (window.attachedSheet ?? window).contentView
+        guard ProcessInfo.processInfo.environment["SHOTS"] != nil, let view = whole ? content?.superview ?? content : content,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         // A sheet draws no background of its own, so put the window's under it.
