@@ -18,6 +18,9 @@ public final class AdminModel: ObservableObject {
 
     @Published public private(set) var state = State.loading
     @Published public private(set) var people: [AdminPerson] = []
+    /// A space from before #1867 has no way to make someone an admin, or stop.
+    /// Those send no keys with their list of people, and newer ones always do.
+    private(set) var canChangeAdmins = true
     /// Every report, the open ones first and the newest of each before the rest.
     /// What's done about them is in AdminReports.swift.
     @Published var reports: [AdminReport] = []
@@ -129,6 +132,7 @@ public final class AdminModel: ObservableObject {
              filed.map { $0.opened(read[$0.id], priv: priv, pq: pq) })
         }.value
         guard mine == turn else { return }
+        canChangeAdmins = rows.contains { $0.public_key != nil }
         people = opened.0
         asks = opened.1
         reports = opened.2

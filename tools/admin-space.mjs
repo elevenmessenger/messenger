@@ -59,7 +59,8 @@ const chat = await C.generateKey();
 const { thread_id } = await post("/api/threads", {
   token: ben.token, kind: "group", name_blob: await C.encrypt(chat.key, { name: "Rehearsals" }),
   members: [{ user_id: ben.id, wrapped: await C.wrapThreadKey(chat.b64, ben.kp.publicKey) }, { user_id: aoife.id, wrapped: await C.wrapThreadKey(chat.b64, you.publicKey) },
-    { user_id: finn.id, wrapped: await C.wrapThreadKey(chat.b64, finn.kp.publicKey) }],
+    // An older server only names the people an admin shares a chat with.
+    ...await Promise.all((process.env.LCHAT_SERVER ? [finn, chidi, dara] : [finn]).map(async (m) => ({ user_id: m.id, wrapped: await C.wrapThreadKey(chat.b64, m.kp.publicKey) })))],
 });
 
 for (const [from, category] of [[dara, "spam"], [chidi, "harassment"]]) {

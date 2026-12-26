@@ -6,11 +6,16 @@ import XCTest
 @MainActor final class AdminUITests: XCTestCase {
     private let app = XCUIApplication()
     private var space: String { ProcessInfo.processInfo.environment["ADMIN_SPACE"] ?? "" }
+    /// A server from before #1867 and #1871 (LCHAT_SERVER): it can't change who's
+    /// an admin, and doesn't say who invited someone or by which link they came,
+    /// how many reports name them, or the name of somebody who's in no chat with
+    /// this admin.
+    private var older: Bool { ProcessInfo.processInfo.environment["OLDER"] != nil }
     private var look: String { ProcessInfo.processInfo.environment["LOOK"] ?? "light" }
 
     func testAnAdminSeesToTheirSpace() async throws {
         // Over an older server, all that's different, not only the first.
-        continueAfterFailure = ProcessInfo.processInfo.environment["OLDER"] != nil
+        continueAfterFailure = false
         try XCTSkipIf(space.isEmpty, "Run ./tools/dev test admin.")
         app.launchEnvironment = ["LCHAT_DEV_JOIN": try await get("/link"), "LCHAT_HOME_BASE": space]
         if look == "dark" { app.launchEnvironment["LCHAT_TEST_DARK"] = "1" }
@@ -35,9 +40,10 @@ import XCTest
         press("People")
 
         // Everyone, and a search.
-        see("Named in 2 reports")
+        let isla = older ? "Pending invite, Invited 3 days ago" : "Isla"
+        see(older ? "Finn" : "Named in 2 reports")
         try check("people")
-        scrollTo("Isla")
+        scrollTo(isla)
         see("Invited 3 days ago")
         app.swipeDown()
         app.swipeDown()
@@ -52,20 +58,25 @@ import XCTest
         press("Dara")
 
         // Making an admin, once it's been asked about.
-        press("Make an admin")
-        see("Make Dara an admin?")
-        try check("make", audit: false)
-        choose("Cancel")
-        press("Make an admin")
-        choose("Make an admin")
-        see("Dara is an admin now.")
-        try await db("SELECT role FROM users WHERE id IN (SELECT reporter_id FROM reports) ORDER BY role", "admin\nmember")
+        if older {
+            see("Remove from the space")
+            see("Make an admin", gone: true)
+        } else {
+            press("Make an admin")
+            see("Make Dara an admin?")
+            try check("make", audit: false)
+            choose("Cancel")
+            press("Make an admin")
+            choose("Make an admin")
+            see("Dara is an admin now.")
+            try await db("SELECT role FROM users WHERE id IN (SELECT reporter_id FROM reports) ORDER BY role", "admin\nmember")
+        }
         back()
         clearSearch()
 
         // Removing someone, who then isn't in the list.
         press("Finn")
-        see("Invited by Ben")
+        if !older { see("Invited by Ben") }
         see("Sopranos")
         try check("person")
         try await reports()
@@ -78,15 +89,15 @@ import XCTest
         try await db("SELECT count(*) FROM bans", "1")
 
         // An invite nobody has used: a new link, then none.
-        scrollTo("Isla")
-        press("Isla")
+        scrollTo(isla)
+        press(isla)
         see("Hasn’t joined yet.")
         press("Resend link")
         XCTAssertTrue(app.buttons["Copy link"].waitForExistence(timeout: 10))
         try check("invited")
         press("Cancel this invite")
         choose("Cancel this invite")
-        XCTAssertTrue(app.buttons.matching(starts("Isla")).firstMatch.waitForNonExistence(timeout: 15))
+        XCTAssertTrue(app.buttons.matching(starts(isla)).firstMatch.waitForNonExistence(timeout: 15))
 
         // Somebody this admin shares no chat with.
         app.swipeDown()
@@ -143,7 +154,7 @@ import XCTest
 
         press("Newsletter")
         see("“Anyone with the link” needs Eleven in this space")
-        see("Newsletter link, today") // Grace
+        if !older { see("Newsletter link, today") } // Grace
         try check("link")
         press("Copy link")
         see("Link copied.")
@@ -391,7 +402,13 @@ import XCTest
 
     /// From Finn's page to one of the reports about them, a warning, and back.
     private func reports() async throws {
-        press("Named in 2 reports")
+        if older {
+            back()
+            back()
+            press("Reports")
+        } else {
+            press("Named in 2 reports")
+        }
         see("A report is one side of the story.")
         see("Open, 2")
         see("From Dara, in Rehearsals. Today, ")
@@ -418,11 +435,16 @@ import XCTest
         see("Closed by Aoife. A warning was sent.")
         press("What admins have done")
         see("Aoife warned Finn")
-        see("Aoife made Dara an admin")
+        if !older { see("Aoife made Dara an admin") }
         try check("log")
         back()
         back()
-        see("Invited by Ben")
+        if older {
+            press("People")
+            press("Finn")
+        } else {
+            see("Invited by Ben")
+        }
     }
 
     private func openSpace() {

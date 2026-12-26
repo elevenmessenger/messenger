@@ -27,7 +27,7 @@ final class AdminModelTests: XCTestCase {
 
     private func serve() throws {
         AdminServer.gets["/api/admin/users"] = ["users": [
-            user("aoife", "Aoife", ["role": "admin"]),
+            user("aoife", "Aoife", ["role": "admin", "public_key": "mine"]),
             user("finn", "Finn", ["named_in": 2, "invited_by": "aoife", "public_key": "pub"]),
             user("dara", "Dara", ["invited_by": "gone", "joined_via": "Newsletter"]),
             user("isla", "Isla", ["joined": false, "joins_as_admin": true]),
@@ -45,6 +45,7 @@ final class AdminModelTests: XCTestCase {
         let m = model()
         await m.load()
         XCTAssertEqual(m.state, .ready)
+        XCTAssertTrue(m.canChangeAdmins)
         XCTAssertEqual(m.matching("").map(\.name), ["Aoife", "Dara", "Finn"], "me first, no bots, no unused invites")
         XCTAssertEqual(m.matching(" fI ").map(\.id), ["finn"])
         XCTAssertEqual(m.waiting.map(\.id), ["isla"])
@@ -69,6 +70,7 @@ final class AdminModelTests: XCTestCase {
         XCTAssertEqual(m.person("finn")?.publicKey, "pub", "so a chat can be started with them")
         XCTAssertEqual(m.person("finn")?.avatar, "photo")
         XCTAssertEqual(m.person("dara")?.name, "Someone", "no chat with them, so no name to show")
+        XCTAssertFalse(m.canChangeAdmins, "it has no way to")
     }
 
     func testAReadThatFailsLeavesWhatsThere() async throws {

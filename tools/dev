@@ -670,7 +670,7 @@ const commands = {
   // simulator with an empty keychain, so that space is the only one.
   // `test admin mac` is the same space in the Mac's Settings window.
   // LCHAT_SERVER=<an lchat binary> uses that one, to try a server older than this:
-  // on the iPhone it then carries on after a failure, to list all that's different.
+  // the tests know what that one can't do (AdminUITests.older).
   "test admin": () => {
     let port = 18778; // one each, or the last space may still have it
     const tmp = mkdtempSync(path.join(tmpdir(), "eleven-admin-"));
@@ -684,7 +684,7 @@ const commands = {
         const space = spawn("node", [path.join(REPO_ROOT, "tools", "admin-space.mjs"), String(++port), bin], { stdio: "ignore" });
         process.on("exit", () => space.kill());
         console.log(`Running Admin (${look}) on the Mac (host identity .feedtest, isolated keychain)...`);
-        const r = macFeedXcodebuild(["LChatMacFeedTests/AdminMacTests"], { TEST_RUNNER_ADMIN_SPACE: `http://localhost:${port}`, TEST_RUNNER_LOOK: look, ...(process.env.LCHAT_SHOTS && { TEST_RUNNER_SHOTS: "1" }) });
+        const r = macFeedXcodebuild(["LChatMacFeedTests/AdminMacTests"], { TEST_RUNNER_ADMIN_SPACE: `http://localhost:${port}`, TEST_RUNNER_LOOK: look, ...(process.env.LCHAT_SERVER && { TEST_RUNNER_OLDER: "1" }), ...(process.env.LCHAT_SHOTS && { TEST_RUNNER_SHOTS: "1" }) });
         space.kill();
         if (process.env.LCHAT_SHOTS) saveMacShots(r.stdout, path.resolve(process.env.LCHAT_SHOTS));
         if (r.status !== 0) { reportMacFeedFailures(r); process.exit(r.status ?? 1); }

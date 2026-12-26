@@ -54,10 +54,12 @@ struct AdminPersonPage<Face: View>: View {
                 if p.namedIn > 0 { AdminRow(title: AdminWords.namedIn(p.namedIn)) { open(.topic(.reports)) } lead: { EmptyView() } }
             }
         }
-        let last = p.me && p.isAdmin && model.admins < 2
+        let last = p.me && p.isAdmin && model.admins < 2 && model.canChangeAdmins
         Section {
             AdminRow(title: AdminTopic.levels.title, end: model.levels(of: p.id)) { open(.topic(.levels)) } lead: { EmptyView() }
-            if p.me {
+            if !model.canChangeAdmins {
+                EmptyView()
+            } else if p.me {
                 if !last { AdminButton(AdminWords.stop) { acts.ask(AdminWords.askStop) { await model.setAdmin(p, false) } } }
             } else if p.isAdmin {
                 AdminButton(AdminWords.undo) { acts.ask(AdminWords.askUndo(p.name)) { await change(p, admin: false) } }
