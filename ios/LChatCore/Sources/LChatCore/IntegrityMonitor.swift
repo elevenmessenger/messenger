@@ -177,6 +177,15 @@ public final class IntegrityMonitor: ObservableObject {
         if !ok { recordAlert(kind: kind, key: id) }
     }
 
+    /// Checks an invited person's published key against the links they were sent.
+    func inviteeChecked(uid: String, publicKey: String, bindKeys: String, mac: String?) {
+        guard !publicKey.isEmpty else { return } // not keyed yet
+        // No MAC (pre-KT) can't be checked, which isn't a failure. It's still the
+        // key an older dismissal is about.
+        let ok = (mac ?? "").isEmpty || InviteCrypto.verifyBindMac(anyOf: bindKeys, pubB64: publicKey, macB64: mac ?? "")
+        keyChecked(uid: uid, publicKey: publicKey, ok: ok)
+    }
+
     /// An alert's id is a number: the start of a hash of the person and the key.
     static func keyID(_ uid: String, _ publicKey: String) -> Int64 {
         SHA256.hash(data: Data("\(uid) \(publicKey)".utf8)).prefix(8)

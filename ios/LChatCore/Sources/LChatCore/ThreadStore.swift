@@ -1779,10 +1779,7 @@ public final class ThreadStore: ObservableObject {
         for (uid, bindKey) in m {
             guard let e = roster.first(where: { $0.user_id == uid }) else { continue } // gone → drop
             next[uid] = bindKey // keep + re-check every load
-            if e.public_key.isEmpty { continue } // not keyed yet
-            guard let mac = e.bind_mac, !mac.isEmpty else { continue } // pre-KT: unverifiable, not a failure
-            let ok = InviteCrypto.verifyBindMac(anyOf: bindKey, pubB64: e.public_key, macB64: mac)
-            monitor.keyChecked(uid: uid, publicKey: e.public_key, ok: ok)
+            monitor.inviteeChecked(uid: uid, publicKey: e.public_key, bindKeys: bindKey, mac: e.bind_mac)
         }
         if next.count != m.count { UserDefaults.standard.set(next, forKey: inviteBindsKey) }
         m = next

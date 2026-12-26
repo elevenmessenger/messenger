@@ -54,6 +54,26 @@ final class DismissedKeyTests: XCTestCase {
         }
     }
 
+    /// A key published without its proof can't be checked, so it's no warning.
+    /// It's still the key an older dismissal is about.
+    func testAnOlderDismissalAndAKeyWithNoProof() throws {
+        let mine = try InviteCrypto.derive(InviteCrypto.randomSecret()).bindKey
+        let k1 = ECIES.generateUserKeypair().pub, k2 = ECIES.generateUserKeypair().pub
+        let wrong = try XCTUnwrap(InviteCrypto.bindMac(bindKeyB64: InviteCrypto.derive(InviteCrypto.randomSecret()).bindKey, pubB64: k2))
+        for none in [nil, ""] {
+            let store = olderWarning("ben", dismissed: true), m = IntegrityMonitor(store: store)
+            m.inviteeChecked(uid: "ben", publicKey: k1, bindKeys: mine, mac: none)
+            XCTAssertEqual(m.unresolved.count, 0)
+            m.inviteeChecked(uid: "ben", publicKey: k2, bindKeys: mine, mac: wrong)
+            XCTAssertEqual(m.unresolved.count, 1, "another key, once its proof turns up")
+        }
+        let m = IntegrityMonitor(store: MemStore())
+        m.inviteeChecked(uid: "ann", publicKey: k1, bindKeys: mine, mac: nil)
+        m.inviteeChecked(uid: "ann", publicKey: "", bindKeys: mine, mac: wrong)
+        m.inviteeChecked(uid: "ann", publicKey: k1, bindKeys: mine, mac: InviteCrypto.bindMac(bindKeyB64: mine, pubB64: k1))
+        XCTAssertEqual(m.unresolved.count, 0, "nothing's wrong with any of these")
+    }
+
     /// The warning itself may have made way for newer ones; its dismissal stays.
     func testAnOlderDismissalWithoutItsWarning() {
         let store = olderWarning("ben", dismissed: true)
