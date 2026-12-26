@@ -152,6 +152,9 @@ are called directly; don't reintroduce one-line wrappers.
 - 🤖 `internal/messenger/people.go` — the admin's list of people and
   `hasJoined`. A member who signed out everywhere has no device tokens, so never
   read "no devices" as "never joined" (`web/static/adminpeople.js` is the page's half).
+- 🤖 `internal/messenger/endsubs.go` — taking someone out of a paid level, or
+  deleting one, ends what they pay at Stripe: queued with the removal, retried
+  until it's gone. Every admin's `DELETE FROM user_tiers` goes with `queueSubs`.
 - `internal/messenger/miniapps.go` — the mini-app server surface: scheduled "future messages"
   (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
   and per-thread encrypted state snapshots with optimistic versioning.

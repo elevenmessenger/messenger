@@ -72,6 +72,16 @@ func (s *Server) postBillingAccount(w http.ResponseWriter, r *http.Request) {
 		httpjson.Error(w, http.StatusBadRequest, "that doesn't look like a Stripe account id")
 		return
 	}
+	was, _, _ := s.db.getConfig("stripe_connect_account")
+	if _, managed := s.pay.(*stripePlatform); managed {
+		was = platformAccount // what's sold here isn't on theirs
+	}
+	if was != "" && was != acct {
+		if err := s.db.rememberAccount(was); err != nil {
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
 	if err := s.db.setConfig("stripe_connect_account", acct); err != nil {
 		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
@@ -201,8 +211,13 @@ func (s *Server) postTierSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	origin := s.origin(r)
+	mark, err := s.db.billingSpaceID()
+	if err != nil {
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
+		return
+	}
 	u, err := s.pay.Checkout(r.Context(), CheckoutReq{
-		TierID: tierID, PriceRef: ref, UserRef: uid,
+		TierID: tierID, PriceRef: ref, UserRef: uid, SpaceID: mark,
 		Once: interval == "once", AmountMinor: cents,
 		SuccessURL: origin + "/?subscribed=1",
 		CancelURL:  origin + "/",
@@ -423,7 +438,16 @@ func (s *Server) stripeConnectWebhook(w http.ResponseWriter, r *http.Request) {
 //     still the one we have on file (a superseded sub's late delete can't kick
 //     a member who has since re-subscribed), and it keeps any admin/invite grant
 //     underneath (revokeEntitlement is source-aware).
+//   - no way back: a subscription that was ended because the person was taken
+//     out is never folded again (endedHere), and one that's paid for after they
+//     had gone is ended (endLate).
 func (s *Server) applyWebhookEvent(ctx context.Context, ev SubEvent, now int64) error {
+	if s.pay != nil {
+		ev.Account = s.pay.Account() // ParseWebhook lets nothing else through
+	}
+	if done, err := s.endedHere(ev); done || err != nil {
+		return err
+	}
 	// A checkout receipt carries no lifecycle data, and Stripe may deliver it
 	// before, after, or INSTEAD OF the subscription events (delivery is
 	// unordered and retries are finite). Resolve the receipt to the sub's
@@ -465,8 +489,11 @@ func (s *Server) applyWebhookEvent(ctx context.Context, ev SubEvent, now int64) 
 			tierID, userID = bySub.TierID, bySub.UserID
 		}
 	}
-	if tierID == "" || userID == "" || !s.db.tierExists(tierID) || !s.db.userExists(userID) {
+	if tierID == "" || userID == "" {
 		return nil // nothing actionable — ack, don't retry
+	}
+	if !s.db.tierExists(tierID) || !s.db.userExists(userID) {
+		return s.endLate(ev)
 	}
 	// Ordering: drop an event strictly older than the last one folded for this
 	// subscription (Stripe redelivers and can reorder).

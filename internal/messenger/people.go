@@ -229,7 +229,7 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
 // removeMember takes someone out of the space and closes what they have open.
 // When it can't, it answers the request and returns false.
 func (s *Server) removeMember(w http.ResponseWriter, id string) bool {
-	switch err := s.db.removeUser(id); err {
+	switch err := s.leaving(func() error { return s.db.removeUser(id) }); err {
 	case nil:
 		s.hub.dropUser(id)
 		return true
