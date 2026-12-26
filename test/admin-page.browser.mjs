@@ -71,14 +71,17 @@ const cases = {
     await until("the old words", () => other.page.locator("#locked").isVisible());
   },
   "every topic has a page of its own": async () => {
-    const { page, errors } = await person({ at: "#admin" });
+    const { page, errors, load } = await person(), panel = [];
+    page.on("request", (r) => /\/adminpanel(-\w+)?\.js/.test(r.url()) && panel.push(r.url()));
+    await load("#admin");
     await at(page, "Overview");
     for (const t of TOPICS) {
       await link(page, t.title).click();
       await at(page, t.title);
       await until("something to use", () => page.locator(".adminpage-main :is(a.adminrow, button, input, select):visible").count());
     }
-    assert.equal(await page.locator(".adminpage .admin-group").count(), 0, "none of it is the chat's panel");
+    assert.equal(await page.locator(".adminpage .admin-group").count(), 0, "none of it is the apps' panel");
+    assert.deepEqual(panel, [], "whose files aren't fetched");
     assert.deepEqual(errors, []);
   },
   "a setting saves, and a half-written one is kept": async () => {
@@ -345,6 +348,11 @@ const cases = {
     const inApp = await embedded(who, "#admin/reports");
     await until("the panel", () => inApp.locator(".admin-group:visible").count(), (n) => n === 11);
     await sleep(800);
+    // All of it came: its own files, and the styles it shares with the page.
+    const came = await inApp.evaluate(() => [...new Set(performance.getEntriesByType("resource").map((r) => r.name.match(/\/(adminpanel[\w-]*)\.js/)?.[1]).filter(Boolean))].sort());
+    assert.deepEqual(came, ["adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "adminpanelstyles"]);
+    const look = (what, prop) => inApp.locator(what).first().evaluate((el, prop) => getComputedStyle(el)[prop], prop);
+    assert.deepEqual([await look(".admin-switch", "width"), await look(".admin-switch .knob", "borderRadius"), await look(".admin-preview", "borderRadius"), await look(".admin-row", "display")], ["42px", "999px", "22px", "flex"]);
     const already = await inApp.locator(".admin-report:visible").count(); // the other cases'
     await report(who, "sealed to a key this page never has");
     await until("a new report", () => inApp.locator(".admin-report:visible").count(), (n) => n > already);

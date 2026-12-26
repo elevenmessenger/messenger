@@ -28,9 +28,10 @@ test("each surface's row is what the chats haven't loaded", () => {
   for (const file of [...readdirSync(new URL("apps/", STATIC)).filter((f) => f.endsWith(".js")).map((f) => "apps/" + f), "lazysurfaces.js"])
     for (const [, name, spec] of read(file).matchAll(/^\s*(?:render: lazyRender\()?"([a-z]+)", \(\) => import\("([^"]+)"\)/gm))
       want[name] = [...load(at(spec, file))].filter((f) => !chats.has(f)).sort();
+  want.adminpage = [...load("adminpage.js")].filter((f) => !chats.has(f)).sort(); // adminway.js fetches it itself
   const row = ([name, files]) => `  ${name}: ${JSON.stringify(files).replaceAll(",", ", ")},`;
   const rows = Object.entries(want).sort().map(row).join("\n");
-  assert.equal(Object.keys(want).length, 13, "every lazyRender and lazyFns was found");
+  assert.equal(Object.keys(want).length, 14, "every lazyRender and lazyFns was found, and Admin's page");
   assert.equal(Object.entries(PARTS).map(row).join("\n"), rows, "PARTS in web/static/lazyparts.js should be:\n" + rows + "\n");
 });
 

@@ -2,9 +2,9 @@
 // it. Pure, so it's tested (test/admintopics.test.mjs).
 
 // In the order they're listed. Each is a page of its own (adminpage.js), and
-// adminpanel.js, in Admin's own chat, says which topic each of its sections
-// belongs to. Overview is what #admin itself shows: on a phone
-// that's the list of topics, with what needs you above it.
+// adminpanel.js, which the apps up to 0.9.18 show, says which topic each of its
+// sections belongs to. Overview is what #admin itself shows: on a phone that's
+// the list of topics, with what needs you above it.
 export const TOPICS = [
   { id: "", title: "Overview" },
   { id: "people", title: "People" },
