@@ -191,7 +191,7 @@ func (r *Runtime) armCharter(selfID string, selfKey []byte, charterID string, wh
 // paused, or deleted since the alarm was set — and the NEXT occurrence is
 // armed before the run, so a task that crashes the process can't silence the
 // bot forever (a duplicate alarm from that ordering is dropped by reconcile).
-func (r *Runtime) charterTick(selfID string, selfKey []byte, tp *tickPayload) {
+func (r *Runtime) charterTick(selfID string, selfKey []byte, tp *tickPayload, m received) {
 	// Duplicate-tick guard: the connect-time catch-up arm (charterReconcile)
 	// re-arms a charter whose alarm looks consumed-unheard, but a delivery can
 	// land in the sliver between the connect's cursor baseline and the
@@ -231,6 +231,11 @@ func (r *Runtime) charterTick(selfID string, selfKey []byte, tp *tickPayload) {
 		r.reportCharterDue(earliestCharterDue(live, time.Now()))
 		return
 	}
+	if m.late {
+		// The last process may have got as far as arming the next one, or as far
+		// as posting this one (catchup.go).
+		r.dropCharterAlarms(selfID, selfKey, tp.Bot)
+	}
 	r.armCharter(selfID, selfKey, tp.Bot, c.Schedule.next(time.Now()))
 	// Re-report after each run's re-arm, so a hibernating instance's stored
 	// wake-time always tracks the freshest schedule.
@@ -242,24 +247,27 @@ func (r *Runtime) charterTick(selfID string, selfKey []byte, tp *tickPayload) {
 		r.logf("charters: %s: no key for thread %s — skipping run", c.Name, c.Thread)
 		return
 	}
+	if m.late && r.answered(c.Thread, key, m.id) {
+		return
+	}
 	r.logf("charters: running %s (%s)", c.Name, c.Schedule.Summary())
 	res, err := r.execTask(c.Title, &c.Task)
 	switch {
 	case err != nil:
 		r.logf("charters: %s: %v", c.Name, err)
-		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, taskResult{})
+		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, taskResult{}, m.id)
 	case res.sourcesDown():
 		// Before the empty check: an all-sources-failed run that also came
 		// back textless should log (and, on the first failure, explain) the
 		// real problem.
 		r.logf("charters: %s: reached none of its sources (%d fetches)", c.Name, res.fetches)
-		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, res)
+		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, res, m.id)
 	case res.text == "":
 		r.logf("charters: %s: empty result — nothing posted", c.Name)
-		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, taskResult{})
+		r.charterRunFailed(selfID, selfKey, tp.Bot, c, key, taskResult{}, m.id)
 	default:
 		r.clearCharterFails(tp.Bot)
-		r.postTaskResult(c.Thread, key, c.Title, &c.Task, res.text, res.card)
+		r.postTaskResult(c.Thread, key, c.Title, &c.Task, res.text, res.card, m.id)
 		r.meterInc("charter_runs", 1) // completed runs only — failures cost tokens but deliver nothing
 	}
 }
@@ -297,7 +305,7 @@ func backoffDelay(s *ScheduleSpec, fails int) time.Duration {
 // consecutive count, push the pre-armed next alarm out by the backoff, and
 // post the model's explanation — but only on the FIRST failure of an outage
 // (err/empty runs have no text and post nothing, exactly as before).
-func (r *Runtime) charterRunFailed(selfID string, selfKey []byte, botID string, c *Charter, key []byte, res taskResult) {
+func (r *Runtime) charterRunFailed(selfID string, selfKey []byte, botID string, c *Charter, key []byte, res taskResult, tick int64) {
 	n := r.bumpCharterFails(botID)
 	if d := backoffDelay(&c.Schedule, n); d > 0 {
 		// charterTick armed the next ordinary occurrence before the run (the
@@ -318,7 +326,7 @@ func (r *Runtime) charterRunFailed(selfID string, selfKey []byte, botID string, 
 	}
 	// The explanation posts without any card the run half-composed — a failure
 	// notice should read as one, not dress up as an edition.
-	r.postTaskResult(c.Thread, key, c.Title, &c.Task, res.text+"\n\n"+note, nil)
+	r.postTaskResult(c.Thread, key, c.Title, &c.Task, res.text+"\n\n"+note, nil, tick)
 }
 
 // bumpCharterFails / clearCharterFails track consecutive failed runs per

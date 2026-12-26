@@ -279,13 +279,16 @@ func (r *Runtime) taskSystemPrompt(persona string, t *TaskSpec) string {
 
 // postTaskResult delivers a finished run (text + any composed card) into the
 // charter's thread, under the charter's persona name.
-func (r *Runtime) postTaskResult(threadID string, key []byte, persona string, t *TaskSpec, text string, card map[string]any) {
+func (r *Runtime) postTaskResult(threadID string, key []byte, persona string, t *TaskSpec, text string, card map[string]any, answers int64) {
 	payload := map[string]any{"name": persona, "text": text, "ts": time.Now().UnixMilli()}
 	if t.Post != nil && t.Post.Notice != nil {
 		payload["notice"] = map[string]any{"title": t.Post.Notice.Title, "body": t.Post.Notice.Body}
 	}
 	if card != nil {
 		payload["card"] = card
+	}
+	if answers != 0 {
+		payload["answers"] = answers // the alarm it's for (catchup.go)
 	}
 	if _, err := r.postText(threadID, key, payload); err != nil {
 		r.logf("task: post: %v", err)
