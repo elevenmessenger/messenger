@@ -13,6 +13,11 @@ package messenger
 // Stripe mentions it, until Stripe says it's gone. The rows are kept: a late or
 // repeated message about one of these must not let the person back in.
 //
+// One sold before the account was written down has it guessed: the one the space
+// uses now, which may not be where it was sold. When Stripe has never heard of a
+// subscription there, that says nothing about it having ended, so it stays on the
+// list, and the log asks for a person to look.
+//
 // A one-time purchase has nothing to cancel, and is left out.
 
 import (
@@ -34,18 +39,19 @@ import (
 const endingSubsTable = `
 CREATE TABLE IF NOT EXISTS ending_subs (
   ext_sub   TEXT PRIMARY KEY,
-  account   TEXT NOT NULL,             -- the Stripe account it's on, or platformAccount
+  account   TEXT NOT NULL,             -- the Stripe account it's on, or platformAccount; '' = whichever is used now
+  guessed   INTEGER NOT NULL DEFAULT 0, -- 1 = that account was never written down for it
   queued_at INTEGER NOT NULL,
   tries     INTEGER NOT NULL DEFAULT 0,
+  logged_at INTEGER NOT NULL DEFAULT 0, -- when the log last said it couldn't be done
   gone_at   INTEGER NOT NULL DEFAULT 0 -- when Stripe said it had ended
 );`
 
 // queueSubs goes in front of every DELETE FROM user_tiers that an admin caused,
 // in its transaction, with the same condition. It takes a subscription whoever
 // put the person in the level: an admin may have, as well as them paying.
-const queueSubs = `INSERT OR IGNORE INTO ending_subs(ext_sub, account, queued_at)
- SELECT ext_sub, COALESCE(NULLIF(ext_account, ''), (SELECT value FROM config WHERE key = 'stripe_connect_account'), ''),
-   CAST(strftime('%s', 'now') AS INTEGER)
+const queueSubs = `INSERT OR IGNORE INTO ending_subs(ext_sub, account, guessed, queued_at)
+ SELECT ext_sub, ext_account, ext_account = '' OR ext_account_guessed, CAST(strftime('%s', 'now') AS INTEGER)
  FROM user_tiers WHERE COALESCE(ext_sub, '') != '' AND COALESCE(lifetime, 0) = 0 AND `
 
 // removeFromTier takes a member out of a level, their key to it included, and
@@ -100,7 +106,7 @@ func (db *DB) inOrder(queries []string, args ...any) error {
 
 // queueSub is queueSubs for one that never got a row here (endLate).
 func (db *DB) queueSub(extSub, account string) error {
-	_, err := db.sql.Exec("INSERT OR IGNORE INTO ending_subs(ext_sub, account, queued_at) VALUES(?, ?, ?)", extSub, account, time.Now().Unix())
+	_, err := db.sql.Exec("INSERT OR IGNORE INTO ending_subs(ext_sub, account, guessed, queued_at) VALUES(?, ?, ?, ?)", extSub, account, account == "", time.Now().Unix())
 	return err
 }
 
@@ -121,13 +127,15 @@ func (db *DB) subGone(extSub string) error {
 
 type endingSub struct {
 	extSub, account string
+	guessed         bool
 	tries           int
+	loggedAt        int64
 }
 
 // subsToEnd lists those still to end, the least often tried first, so one that
 // never works can't keep the others waiting.
 func (db *DB) subsToEnd() ([]endingSub, error) {
-	rows, err := db.sql.Query("SELECT ext_sub, account, tries FROM ending_subs WHERE gone_at = 0 ORDER BY tries, queued_at")
+	rows, err := db.sql.Query("SELECT ext_sub, account, guessed, tries, logged_at FROM ending_subs WHERE gone_at = 0 ORDER BY tries, queued_at")
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +143,7 @@ func (db *DB) subsToEnd() ([]endingSub, error) {
 	var out []endingSub
 	for rows.Next() {
 		var e endingSub
-		if err := rows.Scan(&e.extSub, &e.account, &e.tries); err != nil {
+		if err := rows.Scan(&e.extSub, &e.account, &e.guessed, &e.tries, &e.loggedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -145,9 +153,19 @@ func (db *DB) subsToEnd() ([]endingSub, error) {
 
 // rememberAccount writes the Stripe account beside the subscriptions that have
 // none yet. Called before the space moves to another account, which leaves the
-// old one's subscriptions running there.
+// old one's subscriptions running there. It's the best guess there is, and marked
+// as one: the space may have moved before this was kept, too.
 func (db *DB) rememberAccount(account string) error {
-	_, err := db.sql.Exec("UPDATE user_tiers SET ext_account = ? WHERE COALESCE(ext_sub, '') != '' AND ext_account = ''", account)
+	return db.inOrder([]string{
+		"UPDATE user_tiers SET ext_account = ?, ext_account_guessed = 1 WHERE COALESCE(ext_sub, '') != '' AND ext_account = ''",
+		"UPDATE ending_subs SET account = ? WHERE account = '' AND gone_at = 0",
+	}, account)
+}
+
+// accountKnown: Stripe has just mentioned this one on that account, so there's
+// nothing left to guess.
+func (db *DB) accountKnown(extSub, account string) error {
+	_, err := db.sql.Exec("UPDATE ending_subs SET account = ?, guessed = 0 WHERE ext_sub = ? AND guessed = 1 AND ? != ''", account, extSub, account)
 	return err
 }
 
@@ -184,23 +202,47 @@ func (s *Server) endSubs() int {
 	}
 	gone, failed := 0, 0
 	for _, e := range todo {
+		account := e.account
+		if account == "" {
+			account = s.pay.Account() // platformAccount when Eleven takes the payments
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		err := s.pay.End(ctx, e.account, e.extSub)
+		err := s.pay.End(ctx, account, e.extSub)
 		cancel()
 		if errors.Is(err, errBillingOff) {
 			return gone // no Stripe key on this server at the moment
+		}
+		unknown := errors.Is(err, errNoSuchSub)
+		if unknown && !e.guessed {
+			err = nil // it was sold there, and isn't there any more
 		}
 		if err == nil && s.db.subGone(e.extSub) == nil {
 			gone, failed = gone+1, 0
 			continue
 		}
-		log.Printf("subscriptions: %s couldn't be ended (try %d), trying again within the hour: %v", e.extSub, e.tries+1, err)
-		s.db.sql.Exec("UPDATE ending_subs SET tries = tries + 1 WHERE ext_sub = ?", e.extSub)
-		if failed++; failed == 5 {
+		s.stillToEnd(e, account, unknown, err)
+		if unknown {
+			failed = 0 // Stripe did answer
+		} else if failed++; failed == 5 {
 			break
 		}
 	}
 	return gone
+}
+
+// stillToEnd counts a try that didn't work and logs it: each of the first three,
+// then once a day, since some can never work.
+func (s *Server) stillToEnd(e endingSub, account string, unknown bool, err error) {
+	now, logged := time.Now().Unix(), e.loggedAt
+	if e.tries < 3 || now-logged >= 24*60*60 {
+		logged = now
+		if unknown {
+			log.Printf("subscriptions: SOMEONE HAS TO LOOK: %s should have ended, but Stripe account %q doesn't have it, and that account was only a guess. It may be on another one this space has used, and still be charged for. Find it in Stripe and cancel it there.", e.extSub, account)
+		} else {
+			log.Printf("subscriptions: %s couldn't be ended (try %d), trying again within the hour: %v", e.extSub, e.tries+1, err)
+		}
+	}
+	s.db.sql.Exec("UPDATE ending_subs SET tries = tries + 1, logged_at = ? WHERE ext_sub = ?", logged, e.extSub)
 }
 
 // endSubsSoon does it without keeping the admin waiting. However often it's
@@ -229,6 +271,9 @@ func (s *Server) endedHere(ev SubEvent) (bool, error) {
 	}
 	if ev.Deleted {
 		return true, s.db.subGone(ev.ExtSub)
+	}
+	if err := s.db.accountKnown(ev.ExtSub, ev.Account); err != nil {
+		return true, err
 	}
 	if !gone {
 		s.endSubsSoon() // Stripe can be reached, by the look of it
@@ -273,9 +318,11 @@ func (p *stripePlatform) End(ctx context.Context, account, extSub string) error 
 	return endStripeSub(ctx, p.client, p.apiBase, p.key, account, extSub)
 }
 
+var errNoSuchSub = errors.New("stripe: no such subscription on this account")
+
 // endStripeSub cancels a subscription now. Nothing is refunded and no last
 // invoice is made: that's what Stripe does unless it's asked to. nil means it's
-// gone, whoever ended it.
+// gone, whoever ended it. errNoSuchSub: this account has never had it.
 func endStripeSub(ctx context.Context, client *http.Client, apiBase, key, account, extSub string) error {
 	if account == "" {
 		return errors.New("the Stripe account it's on isn't known")
@@ -309,16 +356,18 @@ func endStripeSub(ctx context.Context, client *http.Client, apiBase, key, accoun
 		return resp.StatusCode, body.Status, nil
 	}
 	ended := func(code int, what string) bool {
-		return code == http.StatusOK && (what == "canceled" || what == "incomplete_expired") ||
-			code == http.StatusNotFound && what == "resource_missing"
+		return code == http.StatusOK && (what == "canceled" || what == "incomplete_expired")
 	}
 	code, what, err := call("DELETE")
-	if err != nil || ended(code, what) && code == http.StatusOK {
+	if err != nil || ended(code, what) {
 		return err
 	}
 	// One that had ended already is refused. So ask how it is now.
 	if code, what, err = call("GET"); err != nil || ended(code, what) {
 		return err
+	}
+	if code == http.StatusNotFound && what == "resource_missing" {
+		return errNoSuchSub
 	}
 	return fmt.Errorf("stripe: HTTP %d: %s", code, what)
 }

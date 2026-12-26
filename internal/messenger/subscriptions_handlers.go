@@ -72,7 +72,11 @@ func (s *Server) postBillingAccount(w http.ResponseWriter, r *http.Request) {
 		httpjson.Error(w, http.StatusBadRequest, "that doesn't look like a Stripe account id")
 		return
 	}
-	if was, _, _ := s.db.getConfig("stripe_connect_account"); was != "" && was != acct {
+	was, _, _ := s.db.getConfig("stripe_connect_account")
+	if _, managed := s.pay.(*stripePlatform); managed {
+		was = platformAccount // what's sold here isn't on theirs
+	}
+	if was != "" && was != acct {
 		if err := s.db.rememberAccount(was); err != nil {
 			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return

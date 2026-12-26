@@ -1000,9 +1000,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 		// renewal-shaped sweep (grace, silent-lapse backstop, repair); the only
 		// way out is a refund/chargeback event or an admin removal.
 		"ALTER TABLE user_tiers ADD COLUMN lifetime INTEGER NOT NULL DEFAULT 0",
-		// The Stripe account the subscription is on, '' when not known: a space
-		// can move to another account and leave subscriptions on the old one.
+		// The Stripe account it's on, '' when not known, and if that's a guess (endsubs.go).
 		"ALTER TABLE user_tiers ADD COLUMN ext_account TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE user_tiers ADD COLUMN ext_account_guessed INTEGER NOT NULL DEFAULT 0",
 		endingSubsTable,
 		// Delete tombstones (#581): unsending hard-deletes the row (the
 		// ciphertext really goes) and inserts a fresh empty row whose
@@ -2518,12 +2518,12 @@ func (db *DB) setEntitlement(e Entitlement) error {
 		`UPDATE user_tiers SET status=?, paid_until=?, grace_deadline=?, lifetime=?,
 		   ext_event_ts = CASE WHEN COALESCE(ext_sub,'') = COALESCE(?,'') THEN MAX(ext_event_ts, ?) ELSE ? END,
 		   ext_account = CASE WHEN COALESCE(ext_sub,'') = COALESCE(?,'') AND ? = '' THEN ext_account ELSE ? END,
+		   ext_account_guessed = CASE WHEN COALESCE(ext_sub,'') = COALESCE(?,'') AND ? = '' THEN ext_account_guessed ELSE 0 END,
 		   ext_sub=?, ext_customer=?
 		 WHERE tier_id=? AND user_id=?`,
 		e.Status, e.PaidUntil, e.GraceDeadline, e.Lifetime,
 		nullable(e.ExtSub), e.EventTS, e.EventTS,
-		nullable(e.ExtSub), e.Account, e.Account,
-		nullable(e.ExtSub), nullable(e.ExtCustomer), e.TierID, e.UserID); err != nil {
+		nullable(e.ExtSub), e.Account, e.Account, nullable(e.ExtSub), e.Account, nullable(e.ExtSub), nullable(e.ExtCustomer), e.TierID, e.UserID); err != nil {
 		return err
 	}
 	return tx.Commit()

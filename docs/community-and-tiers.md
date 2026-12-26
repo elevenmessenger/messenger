@@ -117,6 +117,10 @@ never lapse). Lapse → the standard **30-day grace** → revocation:
   is ended the same way, if it carries this space's own mark: two spaces can
   share a Stripe account, and each hears about the other's. A one-time purchase
   has nothing to cancel. A refund, if there should be one, is made in Stripe.
+  One sold before the account was written down is looked for on the account used
+  now (Eleven's own, with managed payments). If Stripe doesn't have it there,
+  that's no proof it ended: it stays on the list, and the log says "SOMEONE HAS TO
+  LOOK", three times and then once a day.
 - **Later, optional:** lazy epoch rotation — a client mints `silver-key-v2`,
   rewraps to current holders, and new groups/wraps use v2. An upgrade, not a
   prerequisite; nothing in layers 1–3 depends on it.

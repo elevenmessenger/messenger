@@ -3,11 +3,14 @@ package messenger
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -321,10 +324,167 @@ func TestTheAccountASubscriptionIsOn(t *testing.T) {
 
 	pays(t, srv, tier, uid, "sub_2")
 	srv.db.sql.Exec("UPDATE user_tiers SET ext_account = ''")
+	pay.account = "acct_after"
 	srv.leaving(func() error { return srv.db.removeFromTier(tier, uid) })
 	asked, _ = ending(t, srv, pay)
-	same(t, "not known, so the one it's on now", asked, "acct_after sub_2")
+	same(t, "not known, so the one used now", asked, "acct_after sub_2")
 }
+
+// Not being on an account is an end only where it was sold. Anywhere else it may
+// still be charged for, so it stays on the list and a person is told.
+func TestNotBeingOnAGuessedAccountIsntAnEnd(t *testing.T) {
+	_, srv := newTestServer(t)
+	pay := &fakePay{}
+	srv.pay = pay
+	tier, uid := seedTierAndMember(t, srv, "Gold", "bea")
+	unknown := func() { srv.db.sql.Exec("UPDATE user_tiers SET ext_account = ''") }
+	out := func() ([]string, []string) {
+		t.Helper()
+		if err := srv.leaving(func() error { return srv.db.removeFromTier(tier, uid) }); err != nil {
+			t.Fatal(err)
+		}
+		return ending(t, srv, pay)
+	}
+
+	pays(t, srv, tier, uid, "sub_sold")
+	pay.missing = map[string]bool{"acct_now sub_sold": true}
+	_, left := out()
+	same(t, "it was sold there", left)
+
+	pays(t, srv, tier, uid, "sub_old")
+	unknown()
+	pay.missing = map[string]bool{"acct_now sub_old": true, "acct_was sub_old": true}
+	said := logged(t)
+	asked, left := out()
+	same(t, "a guess", asked, "acct_now sub_old")
+	same(t, "a guess", left, "sub_old")
+	if got := said(); !strings.Contains(got, "SOMEONE HAS TO LOOK: sub_old") || !strings.Contains(got, `"acct_now"`) {
+		t.Fatalf("nobody was told: %q", got)
+	}
+
+	// The account it was on when the space moved is only a guess as well, both for
+	// one that's waiting and for one that's still in use.
+	uid2, _ := joinTestMember(t, srv, "gu-two")
+	pays(t, srv, tier, uid2, "sub_two")
+	unknown()
+	srv.db.rememberAccount("acct_was")
+	pay.missing["acct_was sub_two"] = true
+	uid = uid2
+	asked, left = out()
+	same(t, "the one before", asked, "acct_was sub_old", "acct_was sub_two")
+	same(t, "the one before", left, "sub_old", "sub_two")
+
+	// Many of those aren't Stripe being out of reach: the rest still get their turn.
+	for _, id := range []string{"1", "2", "3", "4", "5"} {
+		srv.db.queueSub("sub_g"+id, "")
+		pay.missing["acct_now sub_g"+id] = true
+	}
+	srv.db.sql.Exec("UPDATE ending_subs SET queued_at = 1")
+	srv.db.queueSub("sub_last", "acct_now")
+	if n := srv.endSubs(); n != 1 {
+		t.Fatalf("%d ended, want the last one", n)
+	}
+
+	// Once Stripe mentions one, where it is isn't a guess any more.
+	now := time.Now().Unix()
+	pay.missing = map[string]bool{"acct_now sub_old": true}
+	srv.applyWebhookEvent(context.Background(), SubEvent{ExtSub: "sub_old", TierRef: tier, UserRef: uid, Status: "active", Created: now}, now)
+	asked, left = ending(t, srv, pay)
+	if !slices.Contains(asked, "acct_now sub_old") || len(left) != 0 {
+		t.Fatalf("asked %q, left %q", asked, left)
+	}
+}
+
+// Where Eleven takes the payments, that's where one is most likely to be, whatever
+// account of their own the space had before.
+func TestTheGuessWithManagedPayments(t *testing.T) {
+	ts, srv := newTestServer(t)
+	admin, tok := joinTestMember(t, srv, "mp-admin")
+	srv.db.sql.Exec("UPDATE users SET role = 'admin' WHERE id = ?", admin)
+	var mu sync.Mutex
+	var named []string
+	stripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		named = append(named, r.Method+" "+r.Header.Get("Stripe-Account"))
+		mu.Unlock()
+		w.Write([]byte(`{"status":"canceled"}`))
+	}))
+	defer stripe.Close()
+	srv.pay = newTestPlatform(t, srv, stripe.URL)
+	srv.db.setConfig("stripe_connect_account", "acct_own")
+	tier, uid := seedTierAndMember(t, srv, "Gold", "bea")
+
+	for i, moves := range []bool{false, true} {
+		pays(t, srv, tier, uid, "sub_"+strconv.Itoa(i))
+		srv.db.sql.Exec("UPDATE user_tiers SET ext_account = ''")
+		if moves {
+			if r := postJSON(t, ts.URL+"/api/admin/billing/account", `{"token":"`+tok+`","account":"acct_other"}`); r.StatusCode != http.StatusOK {
+				t.Fatal(r.StatusCode)
+			}
+		}
+		srv.leaving(func() error { return srv.db.removeFromTier(tier, uid) })
+		_, left := ending(t, srv, &fakePay{})
+		same(t, "still to end", left)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	same(t, "none is named", named, "DELETE ", "DELETE ")
+}
+
+// Some can never work. Each is logged three times, and then once a day.
+func TestOneThatNeverWorksDoesntFillTheLog(t *testing.T) {
+	_, srv := newTestServer(t)
+	srv.pay = &fakePay{down: map[string]bool{"sub_down": true}, missing: map[string]bool{"acct_now sub_lost": true}}
+	srv.db.queueSub("sub_down", "acct_now")
+	srv.db.queueSub("sub_lost", "")
+	said := logged(t)
+	count := func(what string, want int) {
+		t.Helper()
+		got := said()
+		for _, id := range []string{"sub_down", "sub_lost"} {
+			if n := strings.Count(got, id); n != want {
+				t.Fatalf("%s: %s logged %d times, want %d", what, id, n, want)
+			}
+		}
+	}
+	for range 24 {
+		srv.endSubs()
+	}
+	count("a day of tries", 3)
+	srv.db.sql.Exec("UPDATE ending_subs SET logged_at = logged_at - 86400")
+	for range 24 {
+		srv.endSubs()
+	}
+	count("the next day", 1)
+	if todo, _ := srv.db.subsToEnd(); len(todo) != 2 || todo[0].tries != 48 {
+		t.Fatalf("it goes on being tried: %+v", todo)
+	}
+}
+
+// logged gives back what has been logged since it was last asked.
+func logged(t *testing.T) func() string {
+	t.Helper()
+	var mu sync.Mutex
+	var b strings.Builder
+	was := log.Writer()
+	log.SetOutput(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return b.Write(p)
+	}))
+	t.Cleanup(func() { log.SetOutput(was) })
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		s := b.String()
+		b.Reset()
+		return s
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 func TestAskingStripeToEndOne(t *testing.T) {
 	_, srv := newTestServer(t)
@@ -341,7 +501,7 @@ func TestAskingStripeToEndOne(t *testing.T) {
 		{"ended now", reply{200, `{"status":"canceled"}`}, reply{}, true, false},
 		{"had ended already", reply{404, none}, reply{200, `{"status":"canceled"}`}, true, true},
 		{"never paid for in time", reply{400, `{"error":{"code":"x"}}`}, reply{200, `{"status":"incomplete_expired"}`}, true, true},
-		{"not known there", reply{404, none}, reply{404, none}, true, true},
+		{"not known there", reply{404, none}, reply{404, none}, false, true},
 		{"still running", reply{429, `{"error":{"code":"rate_limit"}}`}, reply{200, `{"status":"active"}`}, false, true},
 		{"not allowed", reply{403, `{"error":{"code":"account_invalid"}}`}, reply{403, `{"error":{"code":"account_invalid"}}`}, false, true},
 		{"something in the way", reply{404, `<html>`}, reply{}, false, false},
@@ -360,7 +520,7 @@ func TestAskingStripeToEndOne(t *testing.T) {
 		p := &stripeConnect{db: srv.db, key: "sk_test", apiBase: stripe.URL, client: stripe.Client()}
 		err := p.End(context.Background(), "acct_1", "sub_1")
 		stripe.Close()
-		if (err == nil) != c.gone {
+		if (err == nil) != c.gone || errors.Is(err, errNoSuchSub) != (c.name == "not known there") {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		want := []string{"DELETE /v1/subscriptions/sub_1 acct_1 Bearer sk_test"}
