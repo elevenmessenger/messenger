@@ -9,9 +9,8 @@
 // adminserverpage.js, adminappspage.js, adminbotspage.js), drawn from the
 // space's settings, and Access levels (adminlevelspage.js). Each is made once
 // and shown when it's asked for, so half-written text is still there after a
-// look at another topic. Admin's own chat still shows adminpanel.js, and only
-// its styles are used here.
-import { styles as panelStyles } from "/static/adminpanel.js";
+// look at another topic. The apps up to 0.9.18 show adminpanel.js instead.
+import { styles as panelStyles } from "/static/adminpanelstyles.js";
 import { installedApps } from "/static/adminappsbridge.js";
 import { appsPage, installedPages, styles as appStyles } from "/static/adminappspage.js";
 import { BOTS, NEW_BOT, APPS, PASTED, aboutApps, appIn, botAt, botIn } from "/static/adminappswords.js";
@@ -24,7 +23,7 @@ import { repairPage, serverPage } from "/static/adminserverpage.js";
 import { logPage, reportPage, reportsList, styles as reportStyles } from "/static/adminreportspage.js";
 import { contributePage, donationsPage, levelPage, levelsPage, membersPage, newLevelPage, pricePage, readLevels, styles as levelStyles } from "/static/adminlevelspage.js";
 import { CONTRIBUTE_AT, DONATIONS_AT, NEW_AT, readAt } from "/static/adminlevelwords.js";
-import { chevron, repaint, styles as rowStyles } from "/static/adminrows.js";
+import { chevron, orSay, repaint, styles as rowStyles } from "/static/adminrows.js";
 import { backToChats, openAdmin, topicRead } from "/static/adminway.js";
 import { LOAD, LOG, TOPICS } from "/static/admintopics.js";
 import { askingCount, reportCount } from "/static/adminwords.js";
@@ -82,7 +81,7 @@ const styles = `
 `;
 
 export function mount(page) {
-  injectStyles("admin-ui", panelStyles);
+  injectStyles("admin-shared", panelStyles);
   injectStyles("adminpage", rowStyles + peopleStyles + reportStyles + linkStyles + profileStyles + appStyles + levelStyles + styles);
   const bridge = setupBridge();
 
@@ -140,9 +139,10 @@ export function mount(page) {
   // In place of a page when what it shows couldn't be read.
   const retry = h("button", { type: "button", onclick: async () => {
     retry.disabled = true;
-    await Promise.all([load(), its(place)?.read()]);
+    let late = false;
+    await orSay(Promise.all([load(), its(place)?.read()]), () => { late = true; retry.disabled = false; });
     retry.disabled = false;
-    if (failed.hidden) title.focus({ preventScroll: true });
+    if (failed.hidden && !late) title.focus({ preventScroll: true });
   } }, "Try again");
   const failed = h("div", { class: "adminpage-failed", hidden: true }, h("p", { role: "status" }, LOAD), retry);
   const main = h("main", { class: "adminpage-main" }, h("div", { class: "adminpage-in" },
@@ -162,9 +162,15 @@ export function mount(page) {
   // fails leaves what's there.
   async function load() {
     const mine = ++turn;
-    const [all, filed, knocks, levels] = await Promise.all([bridge.people(), bridge.reports(), bridge.joinRequests(), bridge.levels().catch(() => null)]);
-    if (mine !== turn || !page.isConnected) return;
-    missed = !(all && filed && knocks);
+    const [all, filed, knocks, levels] = await orSay(Promise.all([bridge.people(), bridge.reports(), bridge.joinRequests(), bridge.levels().catch(() => null)]), () => {
+      if (data || !page.isConnected) return; // whichever read it is: a busy space keeps starting new ones
+      missed = true;
+      paint();
+    });
+    const got = !!(all && filed && knocks);
+    // An older read never replaces a newer one, but it's better than nothing.
+    if ((mine !== turn && (data || !got)) || !page.isConnected) return;
+    missed = !got;
     if (!missed) {
       data = {
         all, asking: knocks,

@@ -86,6 +86,23 @@ const cases = {
     await list(page, "who").selectOption({ label: "Anyone" });
     await until("all on", () => ["ai_enabled", "apps_enabled", "member_apps_enabled", "space_installs_admins"].map(config).join(), (v) => v === "1,1,1,0");
   }),
+  "what a bot is told never comes, and then it does": async () => {
+    const slow = await bot("Slow", { listen: "name" }), told = "This page couldn’t be loaded. Check your connection and try again.";
+    for (const press of [false, true]) {
+      const { page } = await opened("", { serviceWorkers: "block" }), held = [];
+      const line = page.locator(".adminpage-main p:visible", { hasText: told }), again = page.locator(".adminpage-main button:visible", { hasText: "Try again" });
+      await page.route("**/config", (r) => { held.push(r); });
+      await page.evaluate((to) => { location.hash = to; }, "#admin/apps/bot-" + slow);
+      await line.waitFor({ timeout: 40_000 });
+      if (press) {
+        await again.click();
+        await until("asked again", () => held.length, (n) => n === 2);
+      }
+      await held[0].continue();
+      await until("filled in", () => list(page, "adminbot-groups").inputValue(), (v) => v === "name");
+      assert.deepEqual([await line.count(), await again.count()], [0, 0]);
+    }
+  },
   "the bots, and what each is told": async () => {
     const [sunny, moon] = [await bot("Sunny", { listen: "name" }), await bot("Moon")], hooks = await bot("Hooks", { kind: "webhook" });
     const later = await bot("Later", { waiting: true });
