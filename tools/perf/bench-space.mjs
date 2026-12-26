@@ -30,7 +30,7 @@ const freePort = () =>
     s.on("error", rej);
   });
 
-export async function startServer(BIN) {
+export async function startServer(BIN, name = "Perf bench") {
   const dir = mkdtempSync(path.join(os.tmpdir(), "lchat-perf-"));
   const port = await freePort();
   const proc = spawn(BIN, [], {
@@ -38,7 +38,7 @@ export async function startServer(BIN) {
       ...process.env,
       LCHAT_DB: path.join(dir, "perf.db"),
       LCHAT_ADMIN_TOKEN: ADMIN,
-      LCHAT_GROUP_NAME: "Perf bench",
+      LCHAT_GROUP_NAME: name,
       LCHAT_SKIP_SETUP: "1",
       ADDR: `127.0.0.1:${port}`,
     },

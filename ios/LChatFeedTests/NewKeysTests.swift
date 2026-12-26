@@ -43,7 +43,7 @@ final class NewKeysTests: XCTestCase {
         var pulls = 0
         window = UIWindow(frame: .init(x: 0, y: 0, width: 200, height: 200))
         window.rootViewController = UIHostingController(rootView: Color.clear.modifier(
-            NewKeys(app: app, nav: nav, push: PushManager()) { pulls += 1 }))
+            NewKeys(app: app, nav: nav, push: PushManager(), path: .constant([])) { pulls += 1 }))
         window.isHidden = false
         window.layoutIfNeeded()
         return (app, nav, { pulls })
@@ -90,5 +90,14 @@ final class NewKeysTests: XCTestCase {
         XCTAssertEqual(app.instances, before)
         XCTAssertTrue(nav.store === store)
         XCTAssertEqual(nav.store?.threads.map(\.id), ["t1"])
+    }
+
+    /// Removed and invited back: a new member, with chats of their own.
+    func testAChatThatIsntTheirsAnyMoreCloses() {
+        let open: [Route] = [.chats, .thread("eleven"), .thread("t1")]
+        XCTAssertEqual(NavModel.still(open, in: [chat("eleven"), chat("t1")]), open, "the same member keeps their place")
+        XCTAssertEqual(NavModel.still(open, in: [chat("eleven"), chat("t2")]), [.chats, .thread("eleven")])
+        XCTAssertEqual(NavModel.still(open, in: [chat("t2")]), [.chats])
+        XCTAssertEqual(NavModel.still(open, in: []), open, "a list that couldn't be read closes nothing")
     }
 }

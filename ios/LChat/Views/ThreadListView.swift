@@ -10,6 +10,7 @@ struct ThreadListView: View {
     @State private var showSettings = false
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
+    @ObservedObject private var signedOut = SignedOutBySpace.shared
     @Binding var path: [Route]
     @State private var showNew = false
     @State private var search = ""
@@ -65,6 +66,7 @@ struct ThreadListView: View {
             if search.trimmingCharacters(in: .whitespaces).isEmpty {
                 ThreadListCollection(
                     threads: visibleThreads,
+                    signedOut: signedOut.contains(store.instance),
                     // Idempotent push (issue #580): while the main thread is
                     // stalled a member's taps queue, and each ran append — so
                     // "back" surfaced a phantom second copy of the chat. Skip

@@ -74,14 +74,18 @@ class FakeHomeTestCase: XCTestCase {
     }
 
     /// Play the other device (fake-home.mjs, /test/…).
-    func otherDevice(_ does: String, line: UInt = #line) {
+    @discardableResult
+    func otherDevice(_ does: String, line: UInt = #line) -> Data {
+        var answer = Data()
         let done = expectation(description: does)
         var request = URLRequest(url: URL(string: home + "/test/" + does)!)
         request.httpMethod = "POST"
-        URLSession.shared.dataTask(with: request) { _, reply, _ in
+        URLSession.shared.dataTask(with: request) { data, reply, _ in
+            answer = data ?? answer
             XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 200, does, line: line)
             done.fulfill()
         }.resume()
-        wait(for: [done], timeout: 10)
+        wait(for: [done], timeout: 20)
+        return answer
     }
 }
