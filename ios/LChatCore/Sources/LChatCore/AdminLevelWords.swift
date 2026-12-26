@@ -1,8 +1,8 @@
 import Foundation
 
 // 🤖 The words on Admin's Access levels pages, and what decides between them: the
-// native twin of the web's web/static/adminlevelwords.js. WAITING FOR COPY
-// REVIEW, with the web's (#1887): what's changed there changes here too.
+// native twin of the web's web/static/adminlevelwords.js. Approved in
+// copy review 9, with the web's (#1887): what's changed there changes here too.
 // test/adminwords-native.test.mjs fails on any text the web hasn't, except
 // `inBrowser`, which the web has no need of.
 enum AdminLevelWords {
@@ -26,8 +26,8 @@ enum AdminLevelWords {
     static let delete = "Delete this level"
     static let deleteNo = "A group is still kept to this level. Change the group first."
     static func waiting(_ n: Int) -> String {
-        n == 1 ? "1 person is waiting for their key to this level. They’ll get it when someone who has it is online."
-            : "\(n.formatted()) people are waiting for their keys to this level. They’ll get them when someone who has one is online."
+        n == 1 ? "1 person is waiting for their key to this level. They’ll get it when someone who has it opens Eleven on the web."
+            : "\(n.formatted()) people are waiting for their keys to this level. They’ll get them when someone who has one opens Eleven on the web."
     }
     // What people pay for a level ends when an admin takes them out of it or
     // deletes it (internal/messenger/endsubs.go). Something bought once has
