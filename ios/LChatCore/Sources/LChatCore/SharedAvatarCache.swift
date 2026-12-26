@@ -76,6 +76,13 @@ public enum SharedAvatarCache {
             // overwhelmingly common case on every refresh).
             if (try? String(contentsOf: src, encoding: .utf8)) == source.blobID,
                fm.fileExists(atPath: thumb.path) { continue }
+            // Eleven's banner face is the bundled brand mark: nothing to fetch.
+            if source.isElevenMark {
+                if let png = ElevenBrand.iconData, let jpeg = processImage(png, maxDim: thumbMaxDim)?.bytes {
+                    store(jpeg: jpeg, blobID: source.blobID, origin: origin, uid: uid)
+                }
+                continue
+            }
             guard let url = source.url,
                   let (cipher, resp) = try? await URLSession.shared.data(from: url),
                   (resp as? HTTPURLResponse)?.statusCode == 200,

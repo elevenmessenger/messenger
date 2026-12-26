@@ -161,7 +161,8 @@ public final class ThreadStore: ObservableObject {
     /// encrypted), or nil if they have none / we lack the key or address. For the
     /// new-chat picker. Mirrors avatarFor in web/static/chat.js.
     public func avatarSource(for entry: RosterEntry) -> AvatarSource? {
-        memberAvatar(entry.avatar)
+        if entry.wearsElevenMark, let base = instance.baseURL { return .elevenMark(baseURL: base) }
+        return memberAvatar(entry.avatar)
     }
 
     // A member's profile photo (instance key), from their blob id. Shared by the
@@ -729,7 +730,12 @@ public final class ThreadStore: ObservableObject {
                 case "self":
                     avatar = memberAvatar(rosterAvatars[myUserId])
                 default: // dm
-                    avatar = memberAvatar(rosterAvatars[other])
+                    if let base = instance.baseURL,
+                       people.first(where: { $0.user_id == other })?.wearsElevenMark == true {
+                        avatar = .elevenMark(baseURL: base)
+                    } else {
+                        avatar = memberAvatar(rosterAvatars[other])
+                    }
                 }
             }
 

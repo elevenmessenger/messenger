@@ -67,6 +67,7 @@ public final class BlobImageLoader {
     /// A blob already decoded in memory at this size class, if any — lets a
     /// view render it with no placeholder flash on re-render.
     public func cached(_ blobID: String, maxPixel: Int? = nil) -> PlatformImage? {
+        if blobID == AvatarSource.elevenMarkID { return ElevenBrand.icon }
         let key = Self.key(blobID, maxPixel)
         if let img = cache[key] { touch(key); return img }
         return nil
@@ -109,6 +110,7 @@ public final class BlobImageLoader {
     /// Returns nil on any failure (missing blob, wrong/absent key, undecodable
     /// image); the caller keeps its placeholder.
     public func image(_ source: AvatarSource, maxPixel: Int? = nil) async -> PlatformImage? {
+        if source.isElevenMark { return ElevenBrand.icon }
         let key = Self.key(source.blobID, maxPixel)
         if let img = cache[key] { touch(key); return img }
         if let task = inFlight[key] { return await task.value }
