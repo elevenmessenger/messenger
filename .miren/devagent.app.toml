@@ -1,0 +1,44 @@
+# Miren config for the dev-agent app (its own app — a separate trust domain from
+# the chat sidecar and the lchat server; see docs/dev-agent.md). Templated by
+# deploy-devagent.sh (__APP__ -> "<name>-devbot"). A worker, not a public site:
+# a service+port for the health check only, no route.
+name = "__APP__"
+
+[build]
+dockerfile = "Dockerfile.devagent"
+
+[services.web]
+port = 8080
+
+# One instance (a persistent disk requires fixed concurrency), and deploys must
+# be serialized anyway.
+[services.web.concurrency]
+mode = "fixed"
+num_instances = 1
+
+# Holds the identity (session.json), the cloned repo, and per-request worktrees.
+[[services.web.disks]]
+name = "__APP__-data"
+mount_path = "/data"
+size_gb = 5
+
+[[env]]
+key = "LCHAT_SESSION"
+value = "/data/session.json"
+
+[[env]]
+key = "DEVAGENT_REPO"
+value = "/data/repo"
+
+[[env]]
+key = "DEVAGENT_WORKSPACE"
+value = "/data/work"
+
+# Set at deploy time via `-e` (see deploy-devagent.sh), NOT declared here:
+#   LCHAT_BASE            instance the control thread lives on
+#   ANTHROPIC_API_KEY     model billing — lives only in this app's env
+#   LCHAT_INVITE          one-time agent-invite #fragment (first boot only)
+#   GITHUB_TOKEN          fine-grained PAT: contents + PRs on the repo ONLY
+#   DEVAGENT_REPO_URL     e.g. https://github.com/elevenmessenger/messenger.git
+#   DEVAGENT_ALLOW_DEPLOY "1" to enable deploy-to-test (off by default; hosted
+#                         deploy also needs miren wired into the image — see the doc)

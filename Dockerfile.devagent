@@ -1,0 +1,36 @@
+# The dev agent — a SEPARATE Miren app from the chat sidecar and the lchat server
+# (a distinct trust domain: this one can push code and deploy; see docs/dev-agent.md).
+# Node runtime plus the toolchain the coding agent needs (git, gh, go). The repo
+# itself is cloned to the /data disk at boot via GITHUB_TOKEN (see entrypoint.sh),
+# not baked in, so it has a real `origin` remote to fetch/push. Imports
+# web/static/crypto.js verbatim (the shared wire format).
+#
+# NOTE: enabling deploy-to-test on a hosted deploy also needs `miren` + a Miren
+# identity inside the container — deliberately not wired here. Try locally first
+# (devagent/README.md), and read docs/dev-agent.md § Deploy before hosting deploy.
+FROM node:22-bookworm-slim
+WORKDIR /app
+
+# git + GitHub CLI + Go.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git ca-certificates curl gnupg golang-go procps \
+  && mkdir -p /etc/apt/keyrings \
+  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+       -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+       > /etc/apt/sources.list.d/github-cli.list \
+  && apt-get update && apt-get install -y --no-install-recommends gh \
+  && rm -rf /var/lib/apt/lists/*
+
+# Install deps first for layer caching.
+COPY devagent/package.json ./devagent/
+RUN cd devagent && npm install --omit=dev
+
+# App source + the shared wire-format modules (kept at ../web/static/*.js
+# relative to devagent/).
+COPY devagent/ ./devagent/
+COPY web/static/crypto.js ./web/static/crypto.js
+COPY web/static/invite.js ./web/static/invite.js
+
+EXPOSE 8080
+ENTRYPOINT ["/app/devagent/entrypoint.sh"]
