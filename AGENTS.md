@@ -407,7 +407,8 @@ Frontend module layout:
   each report (`#admin/reports/<id>`) and what admins have done
   (`#admin/reports/log`). Words in `adminreportwords.js` (pure, tested). A question
   is asked where the buttons were (`adminask.js`, People's too), and a half-written
-  warning outlasts a new report. Admin's own chat, and the iPhone and Mac apps,
+  warning outlasts a new report. A warning goes once, whatever fails after it
+  (`warnonce.js`, pure, tested). Admin's own chat, and the iPhone and Mac apps,
   still show `adminpanel-reports.js`. Browser suite: `test/admin-reports.browser.mjs`.
 - 🤖 `adminprofilepage.js` + `adminserverpage.js` — Admin's Name and photo (the
   contact, the invitation as it's written, sealing it all) and Server (updates, a
