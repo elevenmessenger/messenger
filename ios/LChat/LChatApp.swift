@@ -167,6 +167,7 @@ final class AppState: ObservableObject {
     func add(_ inst: SavedInstance) {
         var inst = inst
         if inst.addedAt == nil { inst.addedAt = Date().timeIntervalSince1970 * 1000 }
+        SpaceKeys.update { [had = instances.first { $0.id == inst.id }] in $0.joined(inst, over: had) }
         if let i = instances.firstIndex(where: { $0.id == inst.id }) {
             instances[i] = inst
         } else {
@@ -178,6 +179,7 @@ final class AppState: ObservableObject {
 
     func remove(_ inst: SavedInstance) {
         instances.removeAll { $0.id == inst.id }
+        SpaceKeys.update { $0.forgetSetAside(at: inst.origin) }
         InstancesStore.save(instances)
         ThreadListSnapshot.clear(origin: inst.origin) // no keys linger for a space we left
         let id = inst.id
@@ -253,6 +255,7 @@ final class AppState: ObservableObject {
     /// vault-wins rule as sign-in. No push back: the device state now equals
     /// the vault.
     func merge(vault contents: HomeVault.Contents) {
+        SpaceKeys.update { $0.saw(contents) }
         dropTombstoned(contents.removed)
         for s in contents.servers {
             guard let creds = s.credentials,
@@ -274,6 +277,7 @@ final class AppState: ObservableObject {
         applyVault(contents.servers.map {
             (url: $0.url, starred: $0.isStarred, archived: $0.isArchived, name: $0.name)
         })
+        rescueSpaces(from: contents.servers, removed: contents.removed)
     }
 
     /// Apply home-page removals to this device: drop any instance whose vault
@@ -457,7 +461,7 @@ struct RootView: View {
                     }
                 case .spaceApp(let app):
                     if let store = nav.store {
-                        SpaceAppScreen(store: store, app: app)
+                        SpaceAppScreen(store: store, app: app).id(ObjectIdentifier(store))
                     } else {
                         ProgressView()
                     }
@@ -547,6 +551,7 @@ struct RootView: View {
             nav.selectInstance(inst, remember: false)
             push.enablePush()
         }
+        .modifier(NewKeys(app: app, nav: nav, push: push) { pullHome() })
         // A tap that arrives while we're already up: the published id changes and
         // this fires. (onAppear covers the cold-launch case where it was set first.)
         .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }
@@ -803,7 +808,7 @@ struct RootView: View {
         // saved to your Eleven account yet" line) retries on each return.
         else if HomeSaveStatus.shared.state == .failed { HomeSync.pushSoon(instances: app.instances) }
         Task {
-            if let contents = await HomeSync.pull() { app.merge(vault: contents) }
+            if let contents = await app.pullList() { app.merge(vault: contents) }
         }
     }
 

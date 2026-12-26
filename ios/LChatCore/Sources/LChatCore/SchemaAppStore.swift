@@ -332,7 +332,7 @@ public final class SchemaAppStoreCache {
     public func store(for instance: SavedInstance, thread: ChatThread, myUserId: String,
                       appId: String? = nil) -> SchemaAppStore? {
         let key = instance.id + "|" + thread.id + "|" + (appId ?? thread.appId ?? "")
-        if var entry = entries[key], entry.seedKey == thread.threadKeyB64 {
+        if var entry = entries[key], entry.seedKey == instance.seed(for: thread) {
             entry.lastUsed = Date()
             entries[key] = entry
             return entry.store
@@ -340,7 +340,7 @@ public final class SchemaAppStoreCache {
         entries.removeValue(forKey: key)?.store.stop()
         guard let store = SchemaAppStore(instance: instance, thread: thread, myUserId: myUserId, appId: appId) else { return nil }
         store.start()
-        entries[key] = Entry(store: store, seedKey: thread.threadKeyB64)
+        entries[key] = Entry(store: store, seedKey: instance.seed(for: thread))
         while entries.count > maxEntries,
               let oldest = entries.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
             entries.removeValue(forKey: oldest.key)?.store.stop()

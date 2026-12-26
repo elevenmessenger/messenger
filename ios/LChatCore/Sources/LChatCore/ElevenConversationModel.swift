@@ -750,15 +750,18 @@ extension ElevenConversationModel: FlowIO {
 @MainActor
 public final class ElevenConversationCache {
     public static let shared = ElevenConversationCache()
-    private var models: [String: ElevenConversationModel] = [:]
+    private var models: [String: (model: ElevenConversationModel, seedKey: String)] = [:]
 
     public func model(for instance: SavedInstance, thread: ChatThread,
                       myUserId: String) -> ElevenConversationModel? {
         let key = instance.id + "|" + thread.id
-        if let existing = models[key] { return existing }
+        if let had = models[key] {
+            if had.seedKey == instance.seed(for: thread) { return had.model }
+            had.model.stop()
+        }
         guard let model = ElevenConversationModel(instance: instance, thread: thread,
                                                   myUserId: myUserId) else { return nil }
-        models[key] = model
+        models[key] = (model, instance.seed(for: thread))
         return model
     }
 }

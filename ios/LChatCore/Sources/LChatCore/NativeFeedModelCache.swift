@@ -192,7 +192,7 @@ public final class NativeFeedModelCache {
 
     private func resolve(_ key: String, instance: SavedInstance, thread: ChatThread,
                          myUserId: String, catchUp: Bool) -> ChatFeedModel {
-        if var entry = entries[key], entry.seedKey == thread.threadKeyB64 {
+        if var entry = entries[key], entry.seedKey == instance.seed(for: thread) {
             entry.lastUsed = Date()
             // A parked model missed whatever the NSE / background refresh
             // filed while the app was suspended — merge it from disk now, so
@@ -225,7 +225,7 @@ public final class NativeFeedModelCache {
         model.mentionIndex = mentionIndexes[instance.id]
         model.integrity = integrityMonitor(for: instance) // tamper-evidence gossip
         model.start()
-        entries[key] = Entry(model: model, seedKey: thread.threadKeyB64)
+        entries[key] = Entry(model: model, seedKey: instance.seed(for: thread))
         evictIfNeeded()
         return model
     }
@@ -256,7 +256,7 @@ public final class NativeFeedModelCache {
             // every space open bump its top five to the LRU's front, evicting
             // other spaces' models (and their saved scroll anchors) after a
             // few space switches; nothing was opened, so nothing is "used".
-            if let entry = entries[key], entry.seedKey == thread.threadKeyB64 { continue }
+            if let entry = entries[key], entry.seedKey == instance.seed(for: thread) { continue }
             // Warming only fills free slots, and a warmed model sorts as least
             // recent: a guess about the next tap must never evict a model the
             // reader actually used. Opening it re-marks it recent.

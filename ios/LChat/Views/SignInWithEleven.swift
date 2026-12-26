@@ -606,6 +606,7 @@ final class HomeSignInModel: ObservableObject {
         // Removals made on the home page win over stale device copies — apply
         // their tombstones before anything flows back up.
         app.dropTombstoned(contents.removed)
+        SpaceKeys.update { $0.saw(contents) } // before add(), which takes a new key for a join
         var added = 0
         for server in contents.servers {   // array order is the master order
             // A credential-less entry (a space saved by URL alone on the home
@@ -630,6 +631,7 @@ final class HomeSignInModel: ObservableObject {
         app.applyVault(contents.servers.map {
             (url: $0.url, starred: $0.isStarred, archived: $0.isArchived, name: $0.name)
         })
+        app.rescueSpaces(from: contents.servers, removed: contents.removed)
         // Device-only servers (joined before signing in) flow back up, so home
         // matches the device from the very first sign-in.
         HomeSync.pushSoon(instances: app.instances)
