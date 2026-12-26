@@ -13,6 +13,7 @@ import UniformTypeIdentifiers
 struct Sidebar: View {
     @EnvironmentObject var app: MacAppState
     @State private var dragging: SavedChat?
+    @ObservedObject private var admin = AdminSpaces.shared
     // Sign out from the rail's "…" menu — same full-reset semantics as the
     // Settings button (MacHomeSignIn.signOut: final push, wipe, relaunch).
     @StateObject private var signOut = MacHomeSignIn()
@@ -133,6 +134,9 @@ struct Sidebar: View {
         .contextMenu {
             Button("Open in New Window") {
                 SpaceWindows.shared.open(chat, sharing: app, updates: updates)
+            }
+            if let inst = app.instances.first(where: { $0.origin == chat.origin?.absoluteString }), admin.runs(inst.id) {
+                Button("Admin…") { MacSettingsRoute.shared.show(.space(inst.id)) }
             }
             Divider()
             // Star/Archive ride the native identity; a never-opened chat has

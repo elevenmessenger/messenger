@@ -669,6 +669,8 @@ struct NativeChatView: View {
                                                               myUserId: store.myUserId) {
             SchemaAppView(store: schemaStore)
                 .id(thread.id + "|" + thread.threadKeyB64 + "|schema")
+        } else if thread.appId == "admin" {
+            MacAdminPane(store: store) // native; the rest of it is in Settings
         } else {
             AppWebSurface(instance: instance, thread: thread,
                           myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
@@ -1212,31 +1214,10 @@ struct NativeChatView: View {
                     .font(.system(size: 19, weight: .bold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                // menuStyle(.button) + plain buttonStyle: the label lays out
-                // as OUR view (glyph centered in its 30pt box) — the
-                // borderless-button style added its own asymmetric insets.
-                Menu {
-                    Button("Edit Profile…") { showSpaceProfile = true }
-                    Divider()
-                    Button("New Chat…") { showNewChat = true }
-                    Button(notificationsDenied ? "Notifications Off — Open Settings…"
-                                               : "Enable Notifications…") {
-                        requestNotifications()
-                    }
-                    Divider()
-                    Button("Invite Someone…") { showInvite = true }
-                    Button("Discover Groups…") { showDiscover = true }
-                    Button("Refresh") { Task { await store.refresh() } }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .medium))
-                        .frame(width: 30, height: 30, alignment: .center)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .hoverCircle()
+                SpaceMenu(store: store, notificationsDenied: notificationsDenied,
+                          editProfile: { showSpaceProfile = true }, newChat: { showNewChat = true },
+                          notifications: { requestNotifications() },
+                          invite: { showInvite = true }, discover: { showDiscover = true })
                 Button {
                     showNewChat = true
                 } label: {

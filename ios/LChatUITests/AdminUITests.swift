@@ -16,7 +16,7 @@ import XCTest
         if look == "largest" { app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         app.launch()
 
-        let row = app.staticTexts.matching(NSPredicate(format: "label IN {'Harbour Choir', 'Unnamed space'}")).firstMatch
+        let row = app.staticTexts.matching(NSPredicate(format: "label == 'Harbour Choir'")).firstMatch
         // In the largest text it's below the fold.
         for _ in 0..<20 where !(row.waitForExistence(timeout: 2) && row.isHittable) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(row.isHittable, "never joined")

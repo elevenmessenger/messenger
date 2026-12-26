@@ -34,8 +34,8 @@
 //   ./tools/dev test go [args]     Run Go tests only (args forwarded to go test,
 //                                  e.g. -run TestFoo ./internal/bot)
 //   ./tools/dev test iosfeed [T…]  iPhone feed tests in a simulator (ios/LChatFeedTests)
-//   ./tools/dev test admin         The iPhone's Admin over a real local space (LCHAT_SHOTS=dir
-//                                  keeps pictures)
+//   ./tools/dev test admin [mac]   The iPhone's (or the Mac's) Admin over a real local space
+//                                  (LCHAT_SHOTS=dir keeps pictures)
 //   ./tools/dev test locked [ios|mac]
 //                                  The locked screens over a fake home (LCHAT_SHOTS=dir
 //                                  keeps pictures)
@@ -614,11 +614,7 @@ const commands = {
     if (which.includes("mac")) {
       console.log("Running the locked screens and the approval window on the Mac (host identity .feedtest, isolated keychain)...");
       const r = macFeedXcodebuild(["LChatMacFeedTests/LockedScreenMacTests", "LChatMacFeedTests/ApprovalWindowTests"], { TEST_RUNNER_LCHAT_HOME_BASE: url, ...shots });
-      if (shots.TEST_RUNNER_SHOTS) {
-        const pictures = {};
-        for (const [, name, part] of r.stdout.matchAll(/^SHOT (\S+) (\S+)$/gm)) pictures[name] = (pictures[name] || "") + part;
-        for (const [name, png] of Object.entries(pictures)) writeFileSync(path.join(shots.TEST_RUNNER_SHOTS, name), Buffer.from(png, "base64"));
-      }
+      if (shots.TEST_RUNNER_SHOTS) saveMacShots(r.stdout, shots.TEST_RUNNER_SHOTS);
       if (r.status !== 0) { reportMacFeedFailures(r); process.exit(r.status ?? 1); }
       console.log(r.stdout.split("\n").filter((l) => l.includes("Test Case") && l.includes("passed")).join("\n"));
     }
@@ -629,19 +625,33 @@ const commands = {
   // unused invite, over a real space (tools/admin-space.mjs), with Apple's
   // accessibility audit in light, dark and the largest text. It starts the
   // simulator with an empty keychain, so that space is the only one.
+  // `test admin mac` is the same space in the Mac's Settings window.
   "test admin": () => {
     let port = 18778; // one each, or the last space may still have it
     const tmp = mkdtempSync(path.join(tmpdir(), "eleven-admin-"));
     const bin = path.join(tmp, "lchat");
     process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
     run("go", ["build", "-p", "4", "-o", bin, "./cmd/lchat"], { cwd: REPO_ROOT, env: goEnv() });
+    const looks = cmdArgs.filter((a) => a !== "mac" && a !== "ios");
+    if (cmdArgs.includes("mac")) {
+      for (const look of looks.length ? looks : ["light", "dark"]) {
+        const space = spawn("node", [path.join(REPO_ROOT, "tools", "admin-space.mjs"), String(++port), bin], { stdio: "ignore" });
+        process.on("exit", () => space.kill());
+        console.log(`Running Admin (${look}) on the Mac (host identity .feedtest, isolated keychain)...`);
+        const r = macFeedXcodebuild(["LChatMacFeedTests/AdminMacTests"], { TEST_RUNNER_ADMIN_SPACE: `http://localhost:${port}`, TEST_RUNNER_LOOK: look, ...(process.env.LCHAT_SHOTS && { TEST_RUNNER_SHOTS: "1" }) });
+        space.kill();
+        if (process.env.LCHAT_SHOTS) saveMacShots(r.stdout, path.resolve(process.env.LCHAT_SHOTS));
+        if (r.status !== 0) { reportMacFeedFailures(r); process.exit(r.status ?? 1); }
+      }
+      return console.log("✓ Admin passed");
+    }
     if (needsXcodegen()) run("xcodegen", ["generate"], { cwd: IOS_DIR });
     const device = feedSimulator();
     const simctl = (...a) => spawnSync("xcrun", ["simctl", ...a], { encoding: "utf8" });
     const empty = () => { simctl("uninstall", device.udid, "com.elevenmessenger.messenger"); simctl("keychain", device.udid, "reset"); };
     simctl("bootstatus", device.udid, "-b");
     const shots = process.env.LCHAT_SHOTS ? { TEST_RUNNER_SHOTS: path.resolve(process.env.LCHAT_SHOTS) } : {};
-    for (const look of cmdArgs.length ? cmdArgs : ["light", "dark", "largest"]) {
+    for (const look of looks.length ? looks : ["light", "dark", "largest"]) {
       empty();
       const space = spawn("node", [path.join(REPO_ROOT, "tools", "admin-space.mjs"), String(++port), bin], { stdio: "ignore" });
       process.on("exit", () => space.kill());
@@ -787,6 +797,13 @@ function feedSimulator() {
 // failure listing below can read it.
 const MACFEED_DERIVED = path.join(IOS_DIR, "build-macfeed");
 const MACFEED_RESULT = path.join(MACFEED_DERIVED, "last-run.xcresult");
+
+// The pictures a Mac test printed (MacScreenTestCase.picture).
+function saveMacShots(out, dir) {
+  const pictures = {};
+  for (const [, name, part] of out.matchAll(/^SHOT (\S+) (\S+)$/gm)) pictures[name] = (pictures[name] || "") + part;
+  for (const [name, png] of Object.entries(pictures)) writeFileSync(path.join(dir, name), Buffer.from(png, "base64"));
+}
 
 function macFeedXcodebuild(only, env = {}, skip = []) {
   if (needsXcodegen()) {

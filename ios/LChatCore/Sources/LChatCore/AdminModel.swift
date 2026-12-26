@@ -36,14 +36,22 @@ public final class AdminModel: ObservableObject {
     }
 
     private static var latest: AdminModel?
+    private static let all = NSHashTable<AdminModel>.weakObjects()
     /// The same one for each of Admin's pages, for as long as the space is open.
+    /// On the Mac two spaces can be on screen at once.
     public static func shared(for store: ThreadStore) -> AdminModel {
-        if let latest, latest.store === store { return latest }
+        if let one = all.allObjects.first(where: { $0.store === store }) {
+            latest = one
+            return one
+        }
         let made = AdminModel(store: store, api: store.instance.baseURL.map { LChatAPI(baseURL: $0, token: store.instance.deviceToken) })
+        all.add(made)
         latest = made
         return made
     }
 
+    /// How many reports and requests are waiting.
+    public var waitingCount: Int { open.count + asking.count }
     var here: [AdminPerson] { people.filter { $0.joined && !$0.isAgent } }
     /// An invite whose link has run out can still be cancelled or sent again.
     var waiting: [AdminPerson] { people.filter { !$0.joined && !$0.isAgent } }
@@ -69,6 +77,8 @@ public final class AdminModel: ObservableObject {
     /// Reads it all again. A reading that fails leaves what's there.
     public func load() async {
         guard let api else { state = .failed; return }
+        // A space that hasn't been open yet: its names need its key.
+        if store.roster.isEmpty { await store.refresh() }
         struct Users: Decodable { let users: [AdminUserRow] }
         struct Reports: Decodable { let reports: [Report] }
         struct Requests: Decodable { let requests: [Asking] }

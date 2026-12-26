@@ -161,6 +161,41 @@ final class AdminModelTests: XCTestCase {
         XCTAssertEqual((0..<12).reduce("") { InviteCrypto.bindKeys($0, adding: "\($1)") }, "2,3,4,5,6,7,8,9,10,11")
     }
 
+    /// What the Mac's Settings lists: remembered, and kept when nothing answers.
+    func testTheSpacesYouRun() async throws {
+        let suite = "admin-spaces-test"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.removePersistentDomain(forName: suite)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AdminServer.self]
+        let session = URLSession(configuration: config)
+        let choir = SavedInstance(origin: "https://admin-model.test", deviceToken: "t", screenName: "Aoife", userPub: mine.pub, userPriv: mine.priv, myUserId: "aoife")
+
+        let spaces = AdminSpaces(defaults: defaults, session: session)
+        spaces.note(choir.id, waiting: 3)
+        XCTAssertEqual(spaces.waiting, [:], "nothing to say about a space they don't run")
+        try serve()
+        AdminServer.gets["/api/me"] = ["role": "admin"]
+        await spaces.look(at: [choir])
+        XCTAssertEqual(spaces.waiting, [choir.id: 3], "2 open reports and 1 person asking")
+
+        AdminServer.reset()
+        let next = AdminSpaces(defaults: defaults, session: session)
+        XCTAssertTrue(next.runs(choir.id), "remembered")
+        await next.look(at: [choir])
+        XCTAssertTrue(next.runs(choir.id), "a space that doesn't answer keeps its place")
+        AdminServer.gets["/api/me"] = ["role": "admin"]
+        next.note(choir.id, waiting: 2)
+        await next.look(at: [choir])
+        XCTAssertEqual(next.waiting, [choir.id: 2], "no count is not none")
+
+        AdminServer.gets["/api/me"] = ["role": "member"]
+        await next.look(at: [choir])
+        XCTAssertFalse(next.runs(choir.id))
+        XCTAssertFalse(AdminSpaces(defaults: defaults, session: session).runs(choir.id))
+    }
+
     func testWords() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Dublin")!

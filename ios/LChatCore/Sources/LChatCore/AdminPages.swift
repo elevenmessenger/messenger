@@ -13,6 +13,8 @@ public enum AdminPlace: Hashable {
 public struct AdminPages<Face: View>: View {
     @ObservedObject var model: AdminModel
     let place: AdminPlace
+    /// What the first page is called.
+    let home: String
     let open: (AdminPlace) -> Void
     let openChat: (String) -> Void
     /// Back out of a page there's nothing left to show on.
@@ -20,11 +22,12 @@ public struct AdminPages<Face: View>: View {
     let face: (AdminPerson, CGFloat) -> Face
     @Environment(\.scenePhase) private var scenePhase
 
-    public init(model: AdminModel, place: AdminPlace, open: @escaping (AdminPlace) -> Void,
+    public init(model: AdminModel, place: AdminPlace, home: String = "Admin", open: @escaping (AdminPlace) -> Void,
                 openChat: @escaping (String) -> Void, leave: @escaping () -> Void,
                 @ViewBuilder face: @escaping (AdminPerson, CGFloat) -> Face) {
         self.model = model
         self.place = place
+        self.home = home
         self.open = open
         self.openChat = openChat
         self.leave = leave
@@ -59,7 +62,7 @@ public struct AdminPages<Face: View>: View {
 
     private var title: String {
         switch place {
-        case .home: AdminWords.title
+        case .home: home
         case .topic(let t): t.title
         case .person(let id): model.person(id).map { $0.name.isEmpty ? AdminWords.pending : $0.name } ?? ""
         }
