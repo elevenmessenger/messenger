@@ -41,8 +41,8 @@ connection/action **metadata** — never content, never keys.
 
 - **Mute a chat** — a per-user thread flag (`muted_threads`), the same class
   as pinned/hidden. Deliberately server-visible so the server can *skip
-  pushes entirely* (an iOS NSE can't fully drop a delivered push without
-  Apple's filtering entitlement; not sending is strictly better).
+  pushes entirely*. The iOS extension can also drop a delivered push
+  (`PushFilter.swift`), but not sending is strictly better.
 - **Mute a person** — nothing. The muted set lives in a blob sealed to the
   member's own key (`users.prefs_blob`); the server syncs ciphertext it
   cannot read. Notification suppression happens after decryption, on-device.
