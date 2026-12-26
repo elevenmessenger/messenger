@@ -263,6 +263,60 @@ const cases = {
     await ask(page, "/admin");
     await until("the answer", () => page.getByText("Only this space's admins can open the admin panel.").isVisible());
   },
+  "a read that never answers": async () => {
+    const told = "This page couldn’t be loaded. Check your connection and try again.";
+    // What's read, on which page of Admin, and something that's only there once it has been.
+    await Promise.all([["users", "reports", "Closed"], ["tiers", "people", "Invite someone"], ["join-links", "invites", "New join link"], ["audit", "reports/log", ""]].map(async ([api, at, there]) => {
+      const { page } = await person({ serviceWorkers: "block" }), it = page.locator(".adminpage-main p:visible", { hasText: told }), again = page.locator(".adminpage-main button:visible", { hasText: "Try again" });
+      const drawn = () => (there ? page.locator(".adminpage-main").locator("button:visible, a:visible", { hasText: there }).first() : page.locator(".adminpage-main p:visible, .adminpage-main .adminrow:visible").filter({ hasText: /Nothing yet|admin|link|member/ }).first());
+      const held = [];
+      let holding = true;
+      await page.route((u) => u.pathname.endsWith("/" + api), (r) => { if (holding) held.push(r); else r.continue(); });
+      await page.evaluate((to) => { location.hash = "#admin/" + to; }, at);
+      await it.waitFor({ timeout: 40_000 });
+      assert.equal(await again.isEnabled(), true, api);
+      // A late answer still counts, without anyone pressing.
+      if (api === "users") {
+        for (const r of held) await r.continue();
+        await drawn().waitFor();
+        assert.equal(await it.count(), 0);
+        return;
+      }
+      holding = false;
+      await again.click();
+      await drawn().waitFor();
+      assert.equal(await it.count(), 0, api);
+    }));
+  },
+  "Try again while the first read is still going": async () => {
+    for (const first of ["the old answer comes first", "the new answer comes first"]) {
+      const { page } = await person({ serviceWorkers: "block" }), held = [];
+      const told = page.locator(".adminpage-main p:visible", { hasText: "This page couldn’t be loaded." });
+      const drawn = page.locator(".adminpage-main a:visible", { hasText: "Old Name" }), now = page.locator(".adminpage-main a:visible", { hasText: "New Name" });
+      const answer = (r, label) => r.fulfill({ json: { users: [{ id: "x", label, joined: true, role: "member" }] } });
+      await page.route("**/api/admin/users", (r) => { held.push(r); });
+      await page.evaluate(() => { location.hash = "#admin/people"; });
+      await told.waitFor({ timeout: 40_000 });
+      const before = held.length;
+      await page.locator(".adminpage-main button:visible", { hasText: "Try again" }).click();
+      await until("asked again", () => held.length, (n) => n > before);
+      if (first === "the old answer comes first") {
+        await answer(held[0], "Old Name");
+        await drawn.waitFor();
+        assert.equal(await told.count(), 0, "drawn without waiting for the new one");
+        for (const r of held.slice(1)) await answer(r, "New Name");
+        await now.waitFor();
+        assert.equal(await drawn.count(), 0);
+      } else {
+        for (const r of held.slice(1)) await answer(r, "New Name");
+        await now.waitFor();
+        await answer(held[0], "Old Name");
+        await sleep(600);
+        assert.equal(await now.count(), 1, "the old one doesn't replace it");
+        assert.equal(await drawn.count(), 0);
+      }
+    }
+  },
   "it couldn't be loaded": async () => {
     // The page itself, then one of the files it's made of.
     for (const file of ["adminpage", "adminlinkspage"]) {

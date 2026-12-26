@@ -125,3 +125,12 @@ export function repaint(box, ...children) {
   box.replaceChildren(...next.childNodes);
   if (on) box.querySelector(`[data-key="${CSS.escape(on)}"]`)?.focus({ preventScroll: true });
 }
+
+// orSay: a read can also never answer, and a browser may wait minutes for it.
+// After this long the page says it couldn't be loaded (late), but the read goes
+// on: on a slow connection it may still come.
+const WAIT = 20_000;
+export async function orSay(reading, late) {
+  const timer = setTimeout(late, WAIT);
+  try { return await reading; } finally { clearTimeout(timer); }
+}

@@ -3,7 +3,7 @@
 // list of what admins have done. What was sent is sealed to each admin's own
 // key and opened in their browser (peoplebridge.js).
 import { h } from "/static/dom.js";
-import { avatarFace, head, repaint, row, rows } from "/static/adminrows.js";
+import { avatarFace, head, orSay, repaint, row, rows } from "/static/adminrows.js";
 import { asker } from "/static/adminask.js";
 import { LOAD, LOG } from "/static/admintopics.js";
 import { STOPS } from "/static/adminlevelwords.js";
@@ -210,8 +210,8 @@ export function logPage({ bridge }) {
   // the older ones they've asked for still come.
   async function read(back) {
     const mine = back ? 0 : ++turn, button = back ? older : again, last = back && entries.at(-1).id;
-    const got = await bridge.audit(last || 0);
-    if (!on || (back ? entries.at(-1).id !== last : mine !== turn)) return;
+    const got = await orSay(bridge.audit(last || 0), () => on && !entries && paint(true));
+    if (!on || (back ? entries.at(-1).id !== last : mine !== turn && (entries || !got))) return;
     if (!got) return paint(!entries || !!back);
     const pressed = document.activeElement === button;
     if (back) {

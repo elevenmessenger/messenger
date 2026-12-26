@@ -5,7 +5,7 @@ import { addBot, botConfig, models, newBotLink, saveBot } from "/static/adminapp
 import { botsOf } from "/static/adminappspage.js";
 import { fillModelSelect } from "/static/aimodels.js";
 import { asker } from "/static/adminask.js";
-import { pick, repaint, row, rows, switchRow } from "/static/adminrows.js";
+import { orSay, pick, repaint, row, rows, switchRow } from "/static/adminrows.js";
 import { LOAD } from "/static/admintopics.js";
 import { FAILED, notJoined } from "/static/adminwords.js";
 import { SAVED } from "/static/adminspacewords.js";
@@ -103,16 +103,18 @@ export function botPage({ bridge, reload, leave }) {
 
   // open reads what it's told now.
   const open = async () => {
-    const mine = ++turn;
-    again.hidden = true;
-    done.textContent = "";
-    const [config, catalog] = await Promise.all([botConfig(id), models()]);
-    if (turn !== mine) return;
-    if (!config) {
-      done.textContent = LOAD;
-      again.hidden = false;
-      return;
-    }
+    const mine = ++turn, whose = id;
+    const unread = (yes) => {
+      if (yes) done.textContent = LOAD;
+      else if (done.textContent === LOAD) done.textContent = "";
+      again.hidden = !yes;
+    };
+    unread(false);
+    const [config, catalog] = await orSay(Promise.all([botConfig(id), models()]), () => id === whose && !was && unread(true));
+    // An older read is only better than nothing.
+    if (id !== whose || (turn !== mine && (was || !config))) return;
+    unread(!config);
+    if (!config) return;
     fields.fill(config, catalog);
     was = fields.read();
     form.hidden = false;
