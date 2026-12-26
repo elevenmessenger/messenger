@@ -34,6 +34,8 @@
 //   ./tools/dev test go [args]     Run Go tests only (args forwarded to go test,
 //                                  e.g. -run TestFoo ./internal/bot)
 //   ./tools/dev test iosfeed [T…]  iPhone feed tests in a simulator (ios/LChatFeedTests)
+//   ./tools/dev test admin         The iPhone's Admin over a real local space (LCHAT_SHOTS=dir
+//                                  keeps pictures)
 //   ./tools/dev test locked [ios|mac]
 //                                  The locked screens over a fake home (LCHAT_SHOTS=dir
 //                                  keeps pictures)
@@ -60,7 +62,8 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { readFileSync, readdirSync, statSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { readConfig } from "./dev-config.mjs";
 import { ascAuth, firstPairediPhone, installBuildArgs } from "./ios-device.mjs";
 import { parsePerfLines, recordAndReport, runContext } from "./perf/mac-report.mjs";
@@ -620,6 +623,40 @@ const commands = {
       console.log(r.stdout.split("\n").filter((l) => l.includes("Test Case") && l.includes("passed")).join("\n"));
     }
     console.log("✓ Locked screens passed");
+  },
+
+  // 🤖 Admin on the iPhone: its first page, People, one person's page and an
+  // unused invite, over a real space (tools/admin-space.mjs), with Apple's
+  // accessibility audit in light, dark and the largest text. It starts the
+  // simulator with an empty keychain, so that space is the only one.
+  "test admin": () => {
+    let port = 18778; // one each, or the last space may still have it
+    const tmp = mkdtempSync(path.join(tmpdir(), "eleven-admin-"));
+    const bin = path.join(tmp, "lchat");
+    process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
+    run("go", ["build", "-p", "4", "-o", bin, "./cmd/lchat"], { cwd: REPO_ROOT, env: goEnv() });
+    if (needsXcodegen()) run("xcodegen", ["generate"], { cwd: IOS_DIR });
+    const device = feedSimulator();
+    const simctl = (...a) => spawnSync("xcrun", ["simctl", ...a], { encoding: "utf8" });
+    const empty = () => { simctl("uninstall", device.udid, "com.elevenmessenger.messenger"); simctl("keychain", device.udid, "reset"); };
+    simctl("bootstatus", device.udid, "-b");
+    const shots = process.env.LCHAT_SHOTS ? { TEST_RUNNER_SHOTS: path.resolve(process.env.LCHAT_SHOTS) } : {};
+    for (const look of cmdArgs.length ? cmdArgs : ["light", "dark", "largest"]) {
+      empty();
+      const space = spawn("node", [path.join(REPO_ROOT, "tools", "admin-space.mjs"), String(++port), bin], { stdio: "ignore" });
+      process.on("exit", () => space.kill());
+      console.log(`Running Admin (${look}) on ${device.name}...`);
+      const r = spawnSync("xcodebuild", [
+        "-project", path.join(IOS_DIR, "LChat.xcodeproj"), "-scheme", "LChat", "-jobs", "4",
+        "-destination", `platform=iOS Simulator,id=${device.udid}`, "-parallel-testing-enabled", "NO",
+        "-derivedDataPath", path.join(IOS_DIR, "build-iosfeed"), "-only-testing:LChatUITests/AdminUITests", "test",
+      ], { cwd: IOS_DIR, encoding: "utf8", env: { ...goEnv(), TEST_RUNNER_ADMIN_SPACE: `http://localhost:${port}`, TEST_RUNNER_LOOK: look, ...shots }, maxBuffer: 256 * 1024 * 1024 });
+      space.kill(); // or this never ends
+      empty();
+      console.log(r.stdout.split("\n").filter((l) => /error:|^AUDIT|Test Case.*(passed|failed|skipped)/.test(l)).join("\n"));
+      if (r.status !== 0) process.exit(r.status ?? 1);
+    }
+    console.log("✓ Admin passed");
   },
 
   "test macfeed": () => {

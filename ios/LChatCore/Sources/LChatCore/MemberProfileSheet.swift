@@ -26,7 +26,7 @@ public struct MemberProfileSheet<AvatarView: View>: View {
     @State private var blockBusy = false
     @State private var blockFailed = false
     @State private var removeBusy = false
-    @State private var removeFailed = false
+    @State private var removeProblem: String?
     @State private var confirmRemove = false
     @State private var confirmBan = false
     @FocusState private var draftFocused: Bool
@@ -165,55 +165,33 @@ public struct MemberProfileSheet<AvatarView: View>: View {
                 }
             }
 
-            // The admin rungs (issue #578): the same Remove / Remove & ban the
-            // Admin app offers on a report, reachable straight from the card —
-            // an admin shouldn't need a report on file to act on a duplicate
-            // or unwanted account. People only, matching the web card; the
-            // server re-checks the admin role on both endpoints.
+            // 🤖 Removing them from the space, in the words of Admin's People
+            // page (issue #578: an admin shouldn't need a report on file to act
+            // on an unwanted account). People only, like the web's card; the
+            // server asks again who's an admin.
             if isPerson && store.isAdmin {
-                let who = shownName.isEmpty ? "them" : shownName
-                Button("Remove \(who)", role: .destructive) {
-                    confirmRemove = true
+                VStack(spacing: 12) {
+                    removeButton(AdminWords.remove, AdminWords.removeSub) { confirmRemove = true }
+                    removeButton(AdminWords.ban, AdminWords.banSub) { confirmBan = true }
+                    if let removeProblem {
+                        // Inline, occupying layout space — never a floating toast.
+                        Text(removeProblem).font(.footnote).foregroundStyle(.red)
+                    }
                 }
-                .buttonStyle(.borderless)
-                .disabled(removeBusy)
-                Button("Remove & ban \(who)", role: .destructive) {
-                    confirmBan = true
-                }
-                .buttonStyle(.borderless)
-                .disabled(removeBusy)
-                if removeFailed {
-                    // Inline, occupying layout space — never a floating toast.
-                    Text("Couldn't remove them — try again.")
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                } else {
-                    Text("Removing deletes their messages and access. Banning also stops them rejoining with any invite.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 280)
-                }
+                .padding(.top, 6)
             }
         }
         .sheet(isPresented: $showReport) {
             ReportSheet(store: store, uid: uid)
         }
-        .confirmationDialog(
-            "Remove \(shownName.isEmpty ? "them" : shownName) from \(store.instanceName.isEmpty ? "this space" : store.instanceName)",
-            isPresented: $confirmRemove, titleVisibility: .visible
-        ) {
-            Button("Remove \(shownName.isEmpty ? "them" : shownName)", role: .destructive) { removeThem(ban: false) }
-        } message: {
-            Text("This completely removes them from the whole space — every chat, their messages, and their access. It can't be undone.")
-        }
-        .confirmationDialog(
-            "Ban \(shownName.isEmpty ? "them" : shownName)? They're removed from the whole space and can't rejoin with any invite. This can't be undone.",
-            isPresented: $confirmBan, titleVisibility: .visible
-        ) {
-            Button("Remove & ban", role: .destructive) { removeThem(ban: true) }
-        }
+        .alert(askRemove.heading, isPresented: $confirmRemove) {
+            Button(askRemove.yes, role: .destructive) { removeThem(ban: false) }
+            Button(askRemove.no, role: .cancel) {}
+        } message: { Text(askRemove.detail) }
+        .alert(askBan.heading, isPresented: $confirmBan) {
+            Button(askBan.yes, role: .destructive) { removeThem(ban: true) }
+            Button(askBan.no, role: .cancel) {}
+        } message: { Text(askBan.detail) }
         .padding(24)
         .padding(.top, 8) // room for the Done control above the avatar
         .frame(minWidth: 280)
@@ -298,14 +276,32 @@ public struct MemberProfileSheet<AvatarView: View>: View {
         }
     }
 
+    private var askRemove: AdminWords.Question { AdminWords.askRemove(shownName.isEmpty ? "them" : shownName) }
+    private var askBan: AdminWords.Question { AdminWords.askBan(shownName.isEmpty ? "them" : shownName) }
+
+    private func removeButton(_ title: String, _ sub: String, _ run: @escaping () -> Void) -> some View {
+        Button(role: .destructive, action: run) {
+            VStack(spacing: 2) {
+                Text(title).foregroundStyle(ReadableColor.danger)
+                Text(sub).font(.footnote).foregroundStyle(ReadableColor.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(.borderless)
+        .disabled(removeBusy)
+    }
+
     private func removeThem(ban: Bool) {
-        removeFailed = false
+        removeProblem = nil
         removeBusy = true
         Task {
             let ok = await store.removeFromSpace(uid: uid, ban: ban)
             removeBusy = false
-            removeFailed = !ok
-            if ok { dismiss() } // they're gone; the card has nothing to show
+            if ok { return dismiss() } // they're gone; the card has nothing to show
+            let problem = ban ? AdminWords.banFailed : AdminWords.removeFailed
+            removeProblem = problem
+            AccessibilityNotification.Announcement(problem).post()
         }
     }
 }

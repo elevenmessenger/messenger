@@ -109,6 +109,13 @@ public enum SealedBrandingResolver {
         return opened
     }
 
+    /// 🤖 B itself, for a link into a sealed space: whoever opens it has no key
+    /// yet, so it rides in the link's #fragment. "" when the space isn't sealed.
+    static func linkKey(api: LChatAPI, userPrivPkcs8B64: String) async -> String {
+        guard await open(api: api, userPrivPkcs8B64: userPrivPkcs8B64) != nil else { return "" }
+        return Keychain.load(CachedB.self, account: cacheAccount(forOrigin: api.baseURL.absoluteString))?.b ?? ""
+    }
+
     private static func decrypt(blob: String, b: String, salt: String) -> (branding: SealedBranding, key: GroupKey)? {
         guard let key = try? SealedBrandingCrypto.deriveKey(b: b, saltB64url: salt),
               let branding = try? key.decryptJSON(SealedBranding.self, blob: blob) else { return nil }

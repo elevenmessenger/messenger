@@ -71,11 +71,7 @@ struct AppThreadScreen: View {
                              path: $path, readOnlyChat: chatReadOnly,
                              appView: hasInterface ? $mode : nil)
         } else {
-            AppInterfacePane(instance: instance, thread: thread,
-                             myUserId: store.myUserId,
-                             instanceKeyB64: store.instanceKey())
-                .navigationTitle(thread.title)
-                .navigationBarTitleDisplayMode(.inline)
+            interface
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         AppInterfaceKebab(store: store, thread: thread,
@@ -83,6 +79,19 @@ struct AppThreadScreen: View {
                                           onClose: { dismiss() })
                     }
                 }
+        }
+    }
+
+    // 🤖 Admin's own pages are native; any other app here brings a webview.
+    @ViewBuilder private var interface: some View {
+        if thread.appId == "admin" {
+            AdminScreen(store: store, place: .home, path: $path)
+        } else {
+            AppInterfacePane(instance: instance, thread: thread,
+                             myUserId: store.myUserId,
+                             instanceKeyB64: store.instanceKey())
+                .navigationTitle(thread.title)
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 }
