@@ -6,6 +6,7 @@
 //
 // The space and its data go when this ends (test/testservers.mjs).
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { startSpace } from "../test/testservers.mjs";
 import * as C from "../web/static/crypto.js";
@@ -39,7 +40,9 @@ const member = async (name) => {
 };
 
 await post("/api/admin/settings", { setup_complete: true });
-await post("/api/admin/group", { name: "Harbour Choir" });
+await post("/api/admin/group", { name: "Harbour Choir", admin_name: "Aoife", admin_email: "hello@harbourchoir.example" });
+await post("/api/group-description", { description: "Tuesdays at 7 in the old boathouse. Everyone sings." });
+await fetch(s.url + "/api/admin/server-avatar?alt=A+harbour", { method: "POST", headers: { Authorization: "Bearer " + ADMIN }, body: readFileSync(new URL("../web/static/icon-512.png", import.meta.url)) });
 const ben = await member("Ben"), chidi = await member("Chidi"), dara = await member("Dara"), finn = await member("Finn");
 sql(`UPDATE users SET role='admin' WHERE id='${ben.id}'`);
 sql(`UPDATE users SET invited_by='${ben.id}' WHERE id IN ('${chidi.id}','${finn.id}')`);

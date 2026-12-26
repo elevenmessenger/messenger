@@ -145,6 +145,68 @@ final class AdminMacTests: MacScreenTestCase {
         XCTAssertEqual(MacSettingsRoute.shared.path, [])
     }
 
+    private func settings(_ inst: SavedInstance) async throws {
+        let chat = try XCTUnwrap(app.chats.first { $0.origin?.absoluteString == inst.origin })
+        MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.profile))
+        await see("Change photo")
+        await see("Tuesdays at 7 in the old boathouse.")
+        XCTAssertTrue(items().contains { $0.words == "Name Harbour Choir" }, "a field is named once: \(items().map(\.words).filter { $0.contains("Name") })")
+        await pause(0.5)
+        picture("profile-\(look)", whole: true)
+        let model = AdminModel.shared(for: app.spaceLives.live(for: inst).store)
+        model.draft[.name] = "Harbour Singers"
+        await press("Save")
+        await see("Saved.")
+        try await db("SELECT value FROM config WHERE key = 'group_name'", "Harbour Singers")
+        for _ in 0..<50 where app.serverName(chat) != "Harbour Singers" { await pause(0.1) }
+        XCTAssertEqual(app.serverName(chat), "Harbour Singers", "the rail's name for it")
+        await press("Describe it")
+        await see("What’s in the photo?")
+        await press("Cancel")
+        await gone("What’s in the photo?")
+        await press("Remove photo")
+        await see("Photo removed.")
+        await see("Upload photo")
+        try await db("SELECT count(*) FROM instance_avatar", "0")
+        XCTAssertNil(app.avatars[chat.id])
+        await press("Seal the space's name and photo")
+        await see("Sealed. Invite links you make from now on will open it.")
+        try await db("SELECT value FROM config WHERE key = 'group_name'", "")
+        picture("sealed-\(look)", whole: true)
+        await press("Seal the space's name and photo")
+        await see("Not sealed any more.")
+        try await db("SELECT value FROM config WHERE key = 'group_name'", "Harbour Singers")
+        model.draft[.name] = "Harbour Choir"
+        await press("Save")
+        try await db("SELECT value FROM config WHERE key = 'group_name'", "Harbour Choir")
+
+        MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.server))
+        await see("Install updates automatically")
+        picture("server-\(look)", whole: true)
+        await press("Install updates automatically")
+        await see("Download new versions automatically")
+        try await db("SELECT value FROM config WHERE key = 'update_auto'", "0")
+        await press("Send test notification")
+        await see("Sent to 0 devices.")
+        await press("Names and photos won’t open")
+        await see("Open groups will become invite-only.")
+        picture("repair-\(look)", whole: true)
+    }
+
+    /// Last: it takes everyone's names away.
+    private func newKey(_ inst: SavedInstance) async throws {
+        let store = app.spaceLives.live(for: inst).store, before = store.instanceKey()
+        MacSettingsRoute.shared.show(.space(inst.id), at: .repair)
+        await press("Start with a new key…")
+        await see("What’s listed above can’t be brought back.")
+        await press("Start with a new key")
+        await see("Done. A new key will be made")
+        try await db("SELECT count(*) FROM instance_keys", "1") // this app's
+        XCTAssertNotNil(store.instanceKey())
+        XCTAssertNotEqual(store.instanceKey(), before)
+        XCTAssertEqual(store.roster.first { $0.user_id == store.myUserId }.map(store.displayName), "Aoife")
+    }
+
     func testAnAdminSeesToTheirSpace() async throws {
         // The app's own main window, and Settings before there's a space.
         for _ in 0..<50 where app == nil {
@@ -196,6 +258,7 @@ final class AdminMacTests: MacScreenTestCase {
 
         try await reports(inst)
         try await invites(inst)
+        try await settings(inst)
 
         // Another way in, at a person's page, and what isn't native yet.
         let finn = try await get("/sql?q=" + "SELECT%20DISTINCT%20reported_id%20FROM%20reports")
@@ -209,8 +272,8 @@ final class AdminMacTests: MacScreenTestCase {
         XCTAssertEqual(MacSettingsRoute.shared.path, [], "back to the list it was opened over")
         await see("People")
 
-        MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.server))
-        await see("Server")
+        MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.levels))
+        await see("Access levels")
         await pause(4) // the web's panel
         picture("panel-\(look)", whole: true)
 
@@ -248,6 +311,7 @@ final class AdminMacTests: MacScreenTestCase {
         try await db("SELECT count(*) FROM bans", "1")
         card.close()
         window = settings
+        try await newKey(inst)
 
         // Signed out of the space while it's showing.
         MacSettingsRoute.shared.show(.space(inst.id))

@@ -90,7 +90,7 @@ public final class ThreadStore: ObservableObject {
     }
     // Sealed-branding latch: the decrypted name, resolved at most once per
     // store lifetime (see refresh — the resolver is a 600k-iteration PBKDF2).
-    private var sealedInstanceName: String?
+    var sealedInstanceName: String?
     private var sealedNameAttempted = false
     private var tierKeysB64: [String: String] = [:] // level id -> our unwrapped key
     private var tiers: [TierRow] = []               // /api/tiers rows, personalised

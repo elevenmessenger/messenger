@@ -2,9 +2,9 @@ import LChatCore
 import SwiftUI
 
 // 🤖 One space's Admin on the Mac, inside Settings. The first page, People,
-// Invites and links, Reports and what's in them are native and shared with the
-// iPhone (LChatCore AdminPages). The topics that aren't yet show the panel the
-// web draws for Admin's own thread.
+// Invites and links, Reports, Name and photo, Server and what's in them are native
+// and shared with the iPhone (LChatCore AdminPages). The topics that aren't yet
+// show the panel the web draws for Admin's own thread.
 struct MacAdminSpace: View {
     let instance: SavedInstance
     @ObservedObject var store: ThreadStore
@@ -20,12 +20,22 @@ struct MacAdminSpace: View {
     }
 
     private var name: String { app.pickerLabel(for: instance) }
+    private var chat: SavedChat? { app.chats.first { $0.origin?.absoluteString == instance.origin } }
 
     var body: some View {
         NavigationStack(path: $route.path) {
             page(.home).navigationDestination(for: AdminPlace.self) { page($0) }
         }
         .sheet(isPresented: $inviting) { InviteSomeoneSheet(store: store) }
+        // The rail and the menus have a name and photo of their own.
+        .onChange(of: model.store.instanceName) { _, now in if let chat, !now.isEmpty { app.names[chat.id] = now } }
+        .onChange(of: model.photo) { _, now in
+            switch now {
+            case .unread: break
+            case .absent: if let chat { app.avatars[chat.id] = nil }
+            case .there(let bytes): if let chat, let image = NSImage(data: bytes) { app.avatars[chat.id] = image }
+            }
+        }
         .onChange(of: model.waitingCount) { _, n in AdminSpaces.shared.note(instance.id, waiting: n) }
         .onChange(of: model.state) { _, now in
             if now == .ready { AdminSpaces.shared.note(instance.id, waiting: model.waitingCount) }
@@ -43,7 +53,7 @@ struct MacAdminSpace: View {
                     Button("Invite someone", systemImage: "person.badge.plus") { inviting = true }
                 }
             }
-        case .topic, .person, .report, .log, .asking, .joinLink, .newLink: pages(place).navigationSubtitle(name)
+        case .topic, .person, .report, .log, .asking, .joinLink, .newLink, .repair: pages(place).navigationSubtitle(name)
         }
     }
 

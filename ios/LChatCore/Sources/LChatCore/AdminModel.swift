@@ -30,6 +30,15 @@ public final class AdminModel: ObservableObject {
     var linksTurn = 0
     var moved: [String: String] = [:]
     @Published var newLink = AdminNewLink()
+    /// The space's name, photo and updates, and changing them: AdminSpace.swift.
+    @Published var space: AdminSpace?
+    @Published var spaceFailed = false
+    @Published var draft = AdminSpaceDraft()
+    @Published public internal(set) var photo = AdminPhoto.unread
+    var photoShown = ""
+    var spaceTurn = 0
+    var savingSpace = false
+    let branding: SpaceBranding?
     /// The names of those asking, "" for one this admin can't open.
     public var asking: [String] { asks.map(\.name) }
     @Published private(set) var levels: [(id: String, name: String, members: [String])] = []
@@ -41,6 +50,7 @@ public final class AdminModel: ObservableObject {
     init(store: ThreadStore, api: LChatAPI?) {
         self.store = store
         self.api = api
+        branding = api.map { SpaceBranding(api: $0, userPriv: store.instance.userPriv) }
     }
 
     private static var latest: AdminModel?

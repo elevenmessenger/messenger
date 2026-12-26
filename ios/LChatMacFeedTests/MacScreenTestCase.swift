@@ -15,7 +15,7 @@ class MacScreenTestCase: XCTestCase {
     /// process may always ask about itself.
     struct Item {
         let element: AXUIElement, role: String, words: String
-        var presses: Bool { [kAXButtonRole, "AXLink"].contains(role) }
+        var presses: Bool { [kAXButtonRole, "AXLink", kAXCheckBoxRole].contains(role) }
     }
 
     /// Everything on the window, or on its sheet when one is up.
@@ -30,7 +30,9 @@ class MacScreenTestCase: XCTestCase {
         func role(_ e: AXUIElement) -> String { read(e, kAXRoleAttribute) as? String ?? "" }
         var out: [Item] = []
         func walk(_ e: AXUIElement) {
-            let words = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap { read(e, $0) as? String }
+            var words = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap { read(e, $0) as? String }
+            // A switch is named by the words beside it.
+            if role(e) == kAXCheckBoxRole, let beside = read(e, kAXTitleUIElementAttribute) { words.insert(read(beside as! AXUIElement, kAXValueAttribute) as? String ?? "", at: 0) }
             out.append(Item(element: e, role: role(e), words: words.filter { !$0.isEmpty }.joined(separator: " ")))
             children(e).forEach(walk)
         }

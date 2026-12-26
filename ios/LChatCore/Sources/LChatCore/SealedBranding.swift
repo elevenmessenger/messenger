@@ -49,6 +49,12 @@ public enum SealedBrandingCrypto {
         guard status == kCCSuccess else { throw CryptoError.badKey }
         return try GroupKey(rawKey: out)
     }
+
+    /// 🤖 A new B, as crypto.js `mintBrandingKey` makes one: 10 of these, 50 bits.
+    /// `randomElement` draws evenly from the system's secure random numbers.
+    static func newB() -> String {
+        String((0..<10).map { _ in "abcdefghijklmnopqrstuvwxyz234567".randomElement()! })
+    }
 }
 
 /// The member read's sealed-branding fields (`/api/group?token=…`).
@@ -76,6 +82,11 @@ public enum SealedBrandingResolver {
     public static func clearCache(origin: String) {
         Keychain.clear(account: cacheAccount(forOrigin: origin))
     }
+
+    /// 🤖 This device's copy of B, "" when it has none, for an admin's changes
+    /// (SpaceBranding.swift).
+    static func kept(origin: String) -> String { Keychain.load(CachedB.self, account: cacheAccount(forOrigin: origin))?.b ?? "" }
+    static func keep(_ b: String, origin: String) { _ = Keychain.save(CachedB(b: b), account: cacheAccount(forOrigin: origin)) }
 
     /// Opens a sealed instance's branding for a signed-in member: fetches the
     /// member group read, resolves B (Keychain cache first, else the
@@ -113,7 +124,7 @@ public enum SealedBrandingResolver {
     /// yet, so it rides in the link's #fragment. "" when the space isn't sealed.
     static func linkKey(api: LChatAPI, userPrivPkcs8B64: String) async -> String {
         guard await open(api: api, userPrivPkcs8B64: userPrivPkcs8B64) != nil else { return "" }
-        return Keychain.load(CachedB.self, account: cacheAccount(forOrigin: api.baseURL.absoluteString))?.b ?? ""
+        return kept(origin: api.baseURL.absoluteString)
     }
 
     private static func decrypt(blob: String, b: String, salt: String) -> (branding: SealedBranding, key: GroupKey)? {
