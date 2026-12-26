@@ -596,6 +596,7 @@ const commands = {
     const which = cmdArgs.length ? cmdArgs : ["ios", "mac"];
     const port = process.env.LCHAT_FAKE_HOME_PORT || "18777";
     const home = spawn("node", [path.join(REPO_ROOT, "tools", "fake-home.mjs"), port], { stdio: "ignore" });
+    home.unref(); // or this waits for it, once everything has passed
     process.on("exit", () => home.kill());
     const shots = process.env.LCHAT_SHOTS ? { TEST_RUNNER_SHOTS: path.resolve(process.env.LCHAT_SHOTS) } : {};
     const url = `http://localhost:${port}`;
