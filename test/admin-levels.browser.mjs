@@ -133,6 +133,28 @@ const cases = {
     await says(page, "That couldn’t be changed. Try again.");
     await until("back", () => list(page, "see").inputValue(), (v) => v === "hidden");
   },
+  "one that's no longer for sale, and still paid for": async () => {
+    const who = await opened(), { page } = who, id = await level("Reeds", who);
+    const [pays, not] = [await someone("Flo Gray"), await someone("Gus Hill")];
+    for (const p of [pays, not]) sql(`INSERT INTO user_tiers(tier_id,user_id,created_at) VALUES('${id}','${p.id}',1);`);
+    // As the server says it to an admin (internal/messenger/levelpeople.go).
+    await page.route("**/api/tiers?**", async (r) => {
+      const res = await r.fetch(), got = await res.json();
+      for (const t of got.tiers) if (t.id === id) t.paying = [pays.id];
+      await r.fulfill({ response: res, json: got });
+    });
+    await who.load("#admin/levels/level-" + id);
+    await button(page, "Delete this level").click();
+    await says(page, "Delete “Reeds”? The people in it stay in the space. Any monthly or yearly payments for it stop straight away. Nothing is refunded automatically.");
+    await button(page, "Cancel").click();
+    await members(page).click();
+    await until("they're listed", () => toggle(page, pays).count(), (n) => n === 1);
+    await toggle(page, pays).press("Space");
+    await says(page, "Remove Flo Gray from this level? Any monthly or yearly payment they make for it stops straight away.");
+    await button(page, "Cancel").click();
+    await toggle(page, not).press("Space");
+    await until("out, with nothing asked", () => isIn(id), (l) => l.join() === pays.id);
+  },
   "one that a group is kept to isn't deleted": async () => {
     const who = await opened(), { page } = who, id = await level("Tenors", who);
     await who.load("#admin/levels/level-" + id);

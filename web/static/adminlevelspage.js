@@ -94,7 +94,7 @@ export function levelPage({ bridge, store, changed }) {
         if (level.at() === l.id) done.textContent = FAILED;
       }),
       store.got.pay.available && row({ href: at(W.priceAt(l.id)), title: W.PRICE, end: W.priceLine(l) }),
-    ].filter(Boolean)), rows([row({ key: "delete", title: W.DELETE, danger: true, onclick: () => ask("delete", { body: W.deleteLevel(l.name, l.price_cents > 0), yes: W.DELETE, danger: true }, async () => {
+    ].filter(Boolean)), rows([row({ key: "delete", title: W.DELETE, danger: true, onclick: () => ask("delete", { body: W.deleteLevel(l.name, W.paidFor(l)), yes: W.DELETE, danger: true }, async () => {
       const r = await bridge.deleteTier(l.id);
       if (r !== 200) return r === 409 ? W.DELETE_NO : FAILED;
       if (level.at() === l.id) drop();
@@ -137,7 +137,7 @@ export function membersPage({ bridge, store, changed }) {
   };
   const press = (l, p) => (e) => {
     const into = e.target.checked, have = l.have || [];
-    const words = into ? "" : W.takeOut(p.name, { only: have.length === 1 && have[0] === p.id, paid: l.price_cents > 0 });
+    const words = into ? "" : W.takeOut(p.name, { only: have.length === 1 && have[0] === p.id, paid: l.price_cents > 0 || (l.paying || []).includes(p.id) });
     if (!words) return set(l, p, into);
     e.target.checked = true;
     ask(p.id, { body: words, yes: W.TAKE_OUT, danger: true }, async () => { drop(); await set(l, p, false); });

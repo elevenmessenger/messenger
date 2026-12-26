@@ -28,17 +28,21 @@ export const waiting = (n) => several(n, "1 person is waiting for their key to t
   (many) => `${many} people are waiting for their keys to this level. They’ll get them when someone who has one is online.`);
 // What people pay for a level ends when an admin takes them out of it or deletes
 // it (internal/messenger/endsubs.go). Something bought once has nothing to end.
+// Somebody can be paying for one that's no longer for sale: the server tells an
+// admin who (internal/messenger/levelpeople.go).
+export const paidFor = (level) => level.price_cents > 0 || (level.paying || []).length > 0;
 export const deleteLevel = (name, paid) => `Delete “${name}”? The people in it stay in the space.` + (paid ? " Any monthly or yearly payments for it stop straight away. Nothing is refunded automatically." : "");
 
 // ---- who's in it ----
 export const FIND = "Search people";
 export const NO_KEY = "Waiting for their key";
 export const TAKE_OUT = "Remove from this level";
+export const STOPS = "Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically.";
 // takeOut: what to ask first, or "" when there's nothing to ask. only: nobody
 // else has the key, and a level is never given a second one.
 export function takeOut(name, { only, paid }) {
   const why = [only && "Nobody else has the key to it yet, so it could never be used again.",
-    paid && "Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically."].filter(Boolean);
+    paid && STOPS].filter(Boolean);
   return why.length ? [`Remove ${name} from this level?`, ...why].join(" ") : "";
 }
 

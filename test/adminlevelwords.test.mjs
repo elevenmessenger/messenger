@@ -29,6 +29,8 @@ test("what's asked before somebody is taken out", () => {
   assert.equal(W.takeOut("Aoife", { only: false, paid: false }), "");
   assert.equal(W.takeOut("Aoife", { only: true, paid: false }), "Remove Aoife from this level? Nobody else has the key to it yet, so it could never be used again.");
   assert.equal(W.takeOut("Aoife", { only: false, paid: true }), "Remove Aoife from this level? Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically.");
+  assert.ok(W.paidFor({ price_cents: 500 }) && W.paidFor({ price_cents: 0, paying: ["a"] }), "for sale, or not any more but still paid for");
+  assert.ok(!W.paidFor({ price_cents: 0 }) && !W.paidFor({ price_cents: 0, paying: [] }));
   assert.match(W.takeOut("Aoife", { only: true, paid: true }), /never be used again\. Any monthly or yearly payment/);
 });
 
