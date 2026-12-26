@@ -118,14 +118,18 @@ public enum AdminWords {
         Question(title: "Remove \(who) as an admin?", body: "They’ll stay in the space, but won’t be able to open Admin or read new reports.", yes: undo)
     }
     static let askStop = Question(title: "Stop being an admin?", body: "You’ll stay in the space. To be an admin again, you’d need another admin to make you one.", yes: stop)
-    static func askRemove(_ who: String) -> Question {
-        Question(title: "Remove \(who) from this space? Their messages will be deleted too. This can’t be undone.", yes: remove, destructive: true)
+    static func askRemove(_ who: String, pays: Bool = false) -> Question {
+        Question(title: "Remove \(who) from this space? Their messages will be deleted too.\(pays ? payments : "") This can’t be undone.", yes: remove, destructive: true)
     }
-    static func askBan(_ who: String) -> Question {
-        Question(title: "Remove and ban \(who)? Their messages will be deleted too, and the key they use now won’t work on any invite. They could still come back as a new person, if someone invites them. This can’t be undone.", yes: ban, destructive: true)
+    static func askBan(_ who: String, pays: Bool = false) -> Question {
+        Question(title: "Remove and ban \(who)? Their messages will be deleted too, and the key they use now won’t work on any invite. They could still come back as a new person, if someone invites them.\(pays ? payments : "") This can’t be undone.", yes: ban, destructive: true)
     }
     static let askCancel = Question(title: "Cancel this invite? The link will stop working.", yes: cancel, no: keep, destructive: true)
     // END ADMIN_WORDS
+
+    // Only for somebody who pays: taking them out of the space ends it
+    // (internal/messenger/endsubs.go). The web's is in a change of its own.
+    static let payments = " Their payments for access levels stop straight away. Nothing is refunded automatically."
 }
 
 /// What Admin is made of, in the order it's listed (admintopics.js).

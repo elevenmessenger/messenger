@@ -115,7 +115,7 @@ struct AdminLevelPage: View {
                     }
                 }
                 Section {
-                    AdminButton(AdminLevelWords.delete, danger: true) { acts.ask(AdminLevelWords.askDelete(l.name ?? "", paid: l.sellable)) { await model.deleteLevel(l) } }
+                    AdminButton(AdminLevelWords.delete, danger: true) { acts.ask(AdminLevelWords.askDelete(l.name ?? "", paid: l.paidFor)) { await model.deleteLevel(l) } }
                 }
             }
             .formStyle(.grouped)
@@ -171,7 +171,7 @@ struct AdminLevelMembers<Face: View>: View {
 
     private func press(_ p: AdminPerson, _ l: TierRow, _ into: Bool) {
         let only = l.have ?? [] == [p.id]
-        if !into, let q = AdminLevelWords.askTakeOut(p.name, only: only, paid: l.sellable) {
+        if !into, let q = AdminLevelWords.askTakeOut(p.name, only: only, paid: l.sellable || l.paid(by: p.id)) {
             return acts.ask(q) { await model.put(p, in: l, false) }
         }
         acts.said = ""

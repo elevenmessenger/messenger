@@ -79,6 +79,7 @@ public final class AdminModel: ObservableObject {
     var waiting: [AdminPerson] { people.filter { !$0.joined && !$0.isAgent } }
     var admins: Int { here.filter(\.isAdmin).count }
     public func person(_ id: String) -> AdminPerson? { people.first { $0.id == id } }
+    func pays(_ id: String) -> Bool { levels.contains { $0.paid(by: id) } }
     func levels(of id: String) -> String { levels.filter { ($0.members ?? []).contains(id) }.compactMap(\.name).joined(separator: ", ") }
 
     func matching(_ search: String) -> [AdminPerson] {

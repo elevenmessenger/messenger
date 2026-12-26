@@ -37,7 +37,7 @@ final class AdminModelTests: XCTestCase {
         AdminServer.gets["/api/admin/reports"] = ["reports": [report, ["id": "r2", "reported_id": "left", "status": "open"], ["id": "r3", "reported_id": "dara", "status": "closed"]]]
         let intro = try ECIES.seal(bytes: Data(#"{"v":1,"name":"Grace","note":"Hi"}"#.utf8), recipientPubB64: mine.pub)
         AdminServer.gets["/api/admin/join-requests"] = ["requests": [["id": "q", "blob": intro]]]
-        AdminServer.gets["/api/tiers"] = ["tiers": [["id": "s", "name": "Sopranos", "members": ["dara", "finn"]], ["id": "c", "name": "Committee", "members": ["finn"]]]]
+        AdminServer.gets["/api/tiers"] = ["tiers": [["id": "s", "name": "Sopranos", "members": ["dara", "finn"], "paying": ["finn"]], ["id": "c", "name": "Committee", "members": ["finn"]]]]
     }
 
     func testReadsWhosHereAndWhatsWaiting() async throws {
@@ -49,6 +49,8 @@ final class AdminModelTests: XCTestCase {
         XCTAssertEqual(m.matching(" fI ").map(\.id), ["finn"])
         XCTAssertEqual(m.waiting.map(\.id), ["isla"])
         XCTAssertEqual(m.levels(of: "finn"), "Sopranos, Committee")
+        XCTAssertEqual(["finn", "dara", "aoife"].map(m.pays), [true, false, false], "in a level isn't the same as paying for it")
+        XCTAssertEqual(m.levels.map(\.paidFor), [true, false], "not for sale any more, and still paid for")
         XCTAssertEqual(m.reportsLine, "About Finn and A former member")
         XCTAssertEqual(m.askingLine, "Grace")
         XCTAssertEqual(AdminWords.cameBy(m.person("finn")!), "Invited by Aoife")
@@ -224,10 +226,13 @@ final class AdminModelTests: XCTestCase {
         XCTAssertEqual(AdminWords.about([("a", "Finn"), ("a", "Finn")]), "About Finn")
         XCTAssertEqual(AdminWords.about([("a", "Finn"), ("b", "Finn"), ("c", "Dara")]), "About Finn and 2 others")
         // An alert's title and the line under it are the whole approved text.
-        for q in [AdminWords.askRemove("Finn"), AdminWords.askBan("Finn"), AdminWords.askCancel] {
+        for q in [AdminWords.askRemove("Finn"), AdminWords.askBan("Finn"), AdminWords.askRemove("Finn", pays: true), AdminWords.askBan("Finn", pays: true), AdminWords.askCancel] {
             XCTAssertEqual(q.heading + " " + q.detail, q.title)
             XCTAssertTrue(q.heading.hasSuffix("?"))
         }
+        XCTAssertEqual(AdminWords.askRemove("Finn", pays: true).title, "Remove Finn from this space? Their messages will be deleted too. Their payments for access levels stop straight away. Nothing is refunded automatically. This can’t be undone.")
+        XCTAssertTrue(AdminWords.askBan("Finn", pays: true).title.hasSuffix("if someone invites them. Their payments for access levels stop straight away. Nothing is refunded automatically. This can’t be undone."))
+        XCTAssertFalse([AdminWords.askRemove("Finn"), AdminWords.askBan("Finn")].contains { $0.title.contains("payments") })
         XCTAssertEqual(AdminWords.askMake("Dara").heading, "Make Dara an admin?")
         XCTAssertEqual(AdminWords.list(["Ben", "Chidi", "Dara"]), "Ben, Chidi and Dara")
     }

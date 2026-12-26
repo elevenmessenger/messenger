@@ -69,8 +69,8 @@ struct AdminPersonPage<Face: View>: View {
         }
         if !p.me {
             Section {
-                AdminButton(AdminWords.remove, AdminWords.removeSub, danger: true) { acts.ask(AdminWords.askRemove(p.name)) { await model.remove(p, ban: false) } }
-                AdminButton(AdminWords.ban, AdminWords.banSub, danger: true) { acts.ask(AdminWords.askBan(p.name)) { await model.remove(p, ban: true) } }
+                AdminButton(AdminWords.remove, AdminWords.removeSub, danger: true) { acts.ask(AdminWords.askRemove(p.name, pays: model.pays(p.id))) { await model.remove(p, ban: false) } }
+                AdminButton(AdminWords.ban, AdminWords.banSub, danger: true) { acts.ask(AdminWords.askBan(p.name, pays: model.pays(p.id))) { await model.remove(p, ban: true) } }
             }
         }
     }

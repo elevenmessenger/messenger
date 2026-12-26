@@ -364,11 +364,17 @@ public struct TierRow: Codable, Identifiable {
     /// The public key of each member still waiting for the level's key, for
     /// somebody who has it and may share no chat with them.
     public var needs: [String: String]? = nil
+    /// For an admin: everyone with a payment coming up for it. There can be some
+    /// when it's no longer for sale.
+    public var paying: [String]? = nil
     /// Everyone who had its key has gone, so it can't be used any more.
     public var key_lost: Bool? = nil
 
     /// A sellable level — a member can subscribe to it.
     public var sellable: Bool { (price_cents ?? 0) > 0 }
+    /// Somebody may be paying for it, so deleting it stops that.
+    var paidFor: Bool { sellable || !(paying ?? []).isEmpty }
+    func paid(by id: String) -> Bool { (paying ?? []).contains(id) }
     /// The requesting member has (or recently had) a subscription here.
     public var subscribed: Bool { !(status ?? "").isEmpty }
     /// Price as "€5" (symbol-lite: falls back to the code when unknown), or nil.
