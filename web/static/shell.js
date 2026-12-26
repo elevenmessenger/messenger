@@ -5947,45 +5947,9 @@ setSetupBridge({
       return false;
     }
   },
-  ...peopleBridge, // peoplebridge.js: people, reports, the audit log
+  ...peopleBridge, // peoplebridge.js: people, reports, warnings, the audit log
   ...joinLinksBridge({ adminAuth, loadThreads, people }), // joinlinksbridge.js
   ...settingsBridge, // settingsbridge.js: the space's settings
-  resolveReport: async (id, action) => {
-    try {
-      const r = await fetch(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, {
-        method: "POST",
-        headers: adminAuth(),
-        body: JSON.stringify({ action }),
-      });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
-  // Warn: the words travel as an ordinary E2EE DM from THIS admin with a
-  // `warn` flag inside the ciphertext; the server records only that the rung
-  // was used (the audit entry) — never what was said.
-  warnUser: async (uid, text, reportId) => {
-    try {
-      meet(uid);
-      const dm = existingDM(uid);
-      const tid = dm ? dm.id : await createThread([uid], { group: false });
-      if (!threadKeys[tid]) await loadThreads();
-      const key = threadKeys[tid];
-      if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
-      const payload = { name: session.name || "", uid: myUserId, ts: Date.now(), text, warn: true };
-      const blob = await encrypt(key, payload);
-      ws.send(JSON.stringify({ type: "msg", thread_id: tid, blob }));
-      const r = await fetch("/api/admin/warn", {
-        method: "POST",
-        headers: adminAuth(),
-        body: JSON.stringify({ user_id: uid, report_id: reportId || "" }),
-      });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
   removeFromThread: async (threadId, uid) => {
     try {
       const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/remove`, {

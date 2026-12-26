@@ -77,13 +77,13 @@ export function reportPage({ bridge, reload, redraw }) {
       if (said !== true) return said || R.FAIL;
       did.set(r.id, [...(did.get(r.id) || []), { action, to }]);
     }
-    const as = deed ? action : did.get(r.id)?.at(-1).action || action;
-    const ok = await bridge.resolveReport(r.id, as);
+    // What it was closed as, which isn't always what was asked (peoplebridge.js).
+    const as = await bridge.resolveReport(r.id, deed ? action : did.get(r.id)?.at(-1).action || action);
     if (id === r.id) {
       drop();
       landing = true; // paint puts the focus on the line that says it's closed
     }
-    if (ok) {
+    if (as) {
       // It is closed, even if nothing can be read again just now.
       did.delete(r.id);
       drafts.delete(r.id);
