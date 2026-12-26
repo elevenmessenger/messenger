@@ -59,6 +59,7 @@ struct ServerSettingsSheet: View {
                 Section {
                     HStack(spacing: 14) {
                         Avatar(name: name, size: 56, source: myAvatarSource, photo: pickedPhoto)
+                            .accessibilityElement() // the one place it has words of its own
                             .accessibilityLabel(hasPhoto ? "Your profile photo" : "You have no profile photo yet")
                         PhotosPicker(selection: $photoItem, matching: .images, photoLibrary: .shared()) {
                             Text(hasPhoto ? "Change photo" : "Add a photo")
