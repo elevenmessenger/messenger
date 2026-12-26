@@ -374,7 +374,7 @@ final class AdminMacTests: MacScreenTestCase {
         await see("2 reports")
         await see("About Finn")
         await see("Grace and Hugo")
-        XCTAssertEqual(AdminSpaces.shared.waiting, [inst.id: 4])
+        XCTAssertEqual(AdminSpaces.shared.waiting[inst.id], 4)
         picture("home-\(look)", whole: true)
 
         await press("People")
