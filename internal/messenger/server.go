@@ -2309,7 +2309,7 @@ func (s *Server) postGroupDescription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	desc := strings.TrimSpace(body.Description)
-	if len(desc) > 1000 { // ~500 chars even in multi-byte scripts
+	if boxLen(desc) > 500 {
 		httpjson.Error(w, http.StatusBadRequest, "too long")
 		return
 	}
