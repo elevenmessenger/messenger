@@ -94,9 +94,13 @@ const cases = {
     await at(page, "Bots");
     await until("Sunny", () => row(page, "Sunny").innerText().catch(() => ""), (t) => t.includes("Also answers to its name"));
     await until("Moon", () => row(page, "Moon").innerText(), (t) => t.includes("Answers when it’s mentioned"));
-    assert.match(await row(page, "Later").innerText(), /Later\s+\S.*/s);
-    assert.doesNotMatch(await row(page, "Later").innerText(), /mentioned/);
+    assert.match(await row(page, "Later").innerText(), /^Later\s+Invited (today|yesterday)\. Hasn’t joined yet\.$/);
     assert.equal(await row(page, "Hooks").count(), 0, "a webhook isn't a bot here");
+    await row(page, "Later").click();
+    await at(page, "Later");
+    await until("its own page says so too", () => page.locator(".adminpage-main").innerText(), (t) => /Invited (today|yesterday)\. Hasn’t joined yet\./.test(t));
+    await page.goBack();
+    await at(page, "Bots");
     await row(page, "Sunny").click();
     await at(page, "Sunny");
     assert.equal(await hash(page), "#admin/apps/bot-" + sunny);
