@@ -283,9 +283,9 @@ struct RootView: View {
                         // the vault. A chat without one is an out-of-sync
                         // remnant and says so, natively.
                         if let inst = nativeInstance(for: chat) {
-                            NativeChatView(instance: inst, live: app.spaceLives.live(for: inst),
-                                           isActive: chat.id == app.selection)
-                                .id(inst.id)
+                            let live = app.spaceLives.live(for: inst)
+                            NativeChatView(instance: inst, live: live, isActive: chat.id == app.selection)
+                                .id(ObjectIdentifier(live)) // 🤖 one per space, until its token is replaced
                         } else {
                             MacLockedPane(chat: chat, signIn: firstRunSignIn)
                         }

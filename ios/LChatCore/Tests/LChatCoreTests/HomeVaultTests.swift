@@ -244,7 +244,8 @@ extension HomeVaultTests {
             XCTAssertEqual(keyless?["credentials"] as? [String: String], saved)
             XCTAssertEqual(keyless?["starred"] as? Bool, true, "the star made on this device still counts")
         }
-        XCTAssertEqual((pushed(token: "tok", priv: "priv")?["credentials"] as? [String: String])?["userPriv"], "priv")
+        // A whole key, but a different one: SpaceKeys decides, and here it can't tell.
+        XCTAssertEqual(pushed(token: "tok", priv: "priv")?["credentials"] as? [String: String], saved)
     }
 
     func testPushWithoutTombstonesKeepsUpsertBehaviour() {
