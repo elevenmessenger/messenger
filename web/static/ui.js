@@ -343,6 +343,9 @@ export const CHIP_TYPES = {
   // member of simply fails, so a crafted chip can't do more than a tap on the
   // sidebar could.
   open_thread: { param: "thread", valid: (v) => /^[A-Za-z0-9_-]{1,64}$/.test(v) },
+  // 🤖 Go to a part of Admin (its chat's lines about reports and requests to
+  // join). Somebody who isn't an admin has nothing to open.
+  open_admin: { param: "topic", valid: (v) => v === "reports" || v === "invites" },
   // Open a VIEW a bot created in this chat (docs/views.md) — "here are the 5
   // issues" + a chip that shows them. Navigation-only like open_thread: the
   // tap just pins a panel rendering state this device already folded (and

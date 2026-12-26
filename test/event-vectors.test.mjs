@@ -24,6 +24,7 @@ import { app as agentsApp } from "../web/static/apps/agents.js";
 import { app as welcomeApp } from "../web/static/apps/welcome.js";
 import { app as adminApp } from "../web/static/apps/admin.js";
 import { notesToPost } from "../web/static/adminnotes.js";
+import { sanitizeActions } from "../web/static/ui.js";
 
 // Import chat.js fold handlers — the ones we're testing.
 // The app.hostEvents from web/static/apps/chat.js.
@@ -763,9 +764,11 @@ allVectors.admin.forEach((vector) => {
       if (expected === null) {
         assert.strictEqual(line, null, "projection should be silent");
       } else {
-        assert.strictEqual(typeof line, "string", "a note projects as a message bubble (a string), not an action line");
-        assert.strictEqual(line, expected.text, "bubble text should match");
-        assert.strictEqual(expected.action, false, "a note is never an action line");
+        assert.ok(!line.action && !expected.action, "a message bubble, never an action line");
+        const button = expected.button && [{ type: "open_admin", ...expected.button }];
+        assert.strictEqual(line.text, expected.text.replace("1,200", (1200).toLocaleString()), "bubble text should match");
+        assert.deepStrictEqual(line.actions, button);
+        assert.deepStrictEqual(sanitizeActions(line.actions), button || [], "the chat will show it");
       }
     });
   }

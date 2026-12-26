@@ -7,9 +7,8 @@
 // HOST-OWNED surface: instance settings are real server state, not thread
 // events, so everything reads and writes through the host bridge
 // (setSetupBridge in shell.js) — the app itself holds no tokens and no fetch
-// calls of its own. The one thing that DOES live in the thread's event log is
-// the update stream: release notes the app posts (admin.note), read in the
-// companion Chat view — see adminnotes.js.
+// calls of its own. What lives in the thread's event log is the updates, read in
+// Admin's chat (adminnotes.js, adminway.js).
 import { namespace, setupBridge } from "./apps.js";
 import { announceNew } from "./adminnotes.js";
 import { GONE } from "./admintopics.js";

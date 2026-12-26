@@ -2083,9 +2083,9 @@ await test("admin: release notes fold as a seen-watermark and project as Admin b
   s = r(undefined, { type: "admin.baseline", ids: ["a", "b"] });
   assert.deepEqual(s.seen, ["a", "b"]);
   assert.deepEqual(r(s, { type: "admin.baseline", ids: ["b", "c"] }).seen, ["a", "b", "c"], "second baseline merges");
-  // Projections: a note is a bubble from Admin (a string, not an action line);
+  // Projections: a note is a bubble from Admin (shown once, not an action line);
   // the baseline is silent housekeeping.
-  assert.equal(adminApp.chatMessage({ type: "admin.note", id: "x", text: "Shipped a thing." }), "Shipped a thing.");
+  assert.deepEqual(adminApp.chatMessage({ type: "admin.note", id: "x", text: "Shipped a thing." }), { text: "Shipped a thing.", once: true });
   assert.equal(adminApp.chatMessage({ type: "admin.note", id: "x" }), null, "text-less note → silent");
   assert.equal(adminApp.chatMessage({ type: "admin.baseline", ids: ["a"] }), null);
 });

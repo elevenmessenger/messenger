@@ -386,8 +386,10 @@ Frontend module layout:
   (`adminwords.js`). Browser suite: `test/remove-person.browser.mjs`.
 - 🤖 `deeplinks.js` — what the address or a tapped notification asked for (a chat,
   a link to a message, a release note), and going there.
-- 🤖 `adminnotes.js` — release notes posted into Admin's Chat view: which, and only
-  once (rules pure, tested). The iPhone's half: `AdminNotes.swift`. Browser suite:
+- 🤖 `adminnotes.js` + `adminchat.js` — Admin's chat, which is updates only on the
+  web: which release notes are posted there, and only once (rules pure, tested),
+  and when. The lines about reports and requests to join, and its Settings button,
+  are in `adminway.js`. The iPhone's half: `AdminNotes.swift`. Browser suite:
   `test/admin-notes.browser.mjs`.
 - 🤖 `adminway.js` + `adminpage.js` — Admin as a page of its own over the chats, at
   `#admin` and `#admin/<topic>` (`admintopics.js`): the first is every way in and

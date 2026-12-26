@@ -1,5 +1,5 @@
 {
-  "description": "Admin app event vectors: the update stream (release notes posted into the Admin thread in place of the retired Announcer bot). Ensures the fold + chat projection stay consistent. Source of truth: web/static/apps/admin.js",
+  "description": "Admin app event vectors: the updates in Admin's own chat (release notes, and a line for each report and request to join). Ensures the fold + chat projection stay consistent. Source of truth: web/static/apps/admin.js",
   "app": "admin",
   "source": "web/static/apps/admin.js",
   "state_shape": {
@@ -13,7 +13,8 @@
   "notes": [
     "admin.note posts one release note as a bubble from Admin; `seen` (posted or skipped ids) is the cross-device watermark.",
     "admin.baseline marks every current entry seen WITHOUT posting — the first-run 'no backlog blast' rule — and keeps them in `skipped`, so one that's tapped in a notification can still be posted.",
-    "The Chat view is read-only (chatReadOnly): the app posts, members never do. The iPhone and Mac apps draw these lines themselves (AppChatProjection.swift), and the iPhone posts missing notes when its Chat view opens (AdminNotes.swift)."
+    "The chat is read-only (chatReadOnly): the app posts, members never do. The iPhone and Mac apps draw these lines themselves (AppChatProjection.swift), and the iPhone posts missing notes when its chat opens (AdminNotes.swift).",
+    "`button` is the one under a line. On the web it goes to that topic of Admin. The apps up to 0.9.18 show the line without it, and don't know admin.ask."
   ],
   "vectors": [
     {
@@ -144,7 +145,7 @@
     },
     {
       "name": "admin_report",
-      "description": "A report arriving: one warning line, no state.",
+      "description": "A report arriving: one line with a button that goes to Reports, no state.",
       "event": {
         "type": "admin.report",
         "n": 1
@@ -162,8 +163,12 @@
         "skipped": []
       },
       "expected_chat_projection": {
-        "text": "⚠️ A report came in — it's waiting in Reports.",
-        "action": false
+        "text": "A new report is waiting.",
+        "action": false,
+        "button": {
+          "label": "See the report",
+          "topic": "reports"
+        }
       }
     },
     {
@@ -186,8 +191,68 @@
         "skipped": []
       },
       "expected_chat_projection": {
-        "text": "⚠️ A report came in — 3 are waiting in Reports.",
-        "action": false
+        "text": "3 reports are waiting.",
+        "action": false,
+        "button": {
+          "label": "See the reports",
+          "topic": "reports"
+        }
+      }
+    },
+    {
+      "name": "admin_ask",
+      "description": "Somebody asking to join: one line with a button that goes to Invites and links, no state.",
+      "event": {
+        "type": "admin.ask",
+        "n": 1
+      },
+      "initial_state": {
+        "seen": [
+          "a"
+        ],
+        "skipped": []
+      },
+      "expected_state_update": {
+        "seen": [
+          "a"
+        ],
+        "skipped": []
+      },
+      "expected_chat_projection": {
+        "text": "Someone is asking to join.",
+        "action": false,
+        "button": {
+          "label": "See who",
+          "topic": "invites"
+        }
+      }
+    },
+    {
+      "name": "admin_asks",
+      "description": "Several waiting: the line counts them, written the way the reader writes numbers.",
+      "event": {
+        "type": "admin.ask",
+        "n": 1200
+      },
+      "initial_state": {
+        "seen": [
+          "a"
+        ],
+        "skipped": []
+      },
+      "expected_state_update": {
+        "seen": [
+          "a"
+        ],
+        "skipped": []
+      },
+      "expected_chat_projection": {
+        "text": "1,200 people are asking to join.",
+        "action": false,
+        "button": {
+          "label": "See who",
+          "topic": "invites"
+        }
       }
     }
   ],

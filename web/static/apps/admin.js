@@ -2,20 +2,20 @@
 // (docs/conversational-onboarding.md §2). Admin-only: it's system-scope (never
 // offered in the Apps menu). The ways in (`/admin`, the setup conversation's
 // "Open admin" chip, the palette, New chat) are gated on the caller's role and
-// open Admin's page, adminway.js. This thread is its chat, and what the iPhone
-// and Mac apps show.
+// open Admin's page, adminway.js. This thread is its chat: what's new in Eleven,
+// and a line for each new report and request to join, with a button that goes to
+// it. In the apps up to 0.9.18 it's also where the settings panel is.
 //
 // Like the setup conversation (and unlike ordinary mini-apps), this is a
 // HOST-OWNED surface: instance settings are real server state, not thread
 // events, so everything reads and writes through the host bridge
 // (setSetupBridge in shell.js) — the app itself holds no tokens and no fetch
-// calls of its own. The one thing that DOES live in the thread's event log is
-// the update stream: release notes the app posts (admin.note), read in the
-// companion Chat view — see adminnotes.js.
+// calls of its own. What lives in the thread's event log is the updates: the
+// notes adminnotes.js posts, and the lines adminway.js does.
 //
 // 🤖 This module is the registration only (events, /admin, chatMessage), so
-// it stays cheap to load at boot; the settings panel itself lives in
-// adminpanel.js and is fetched the first time an admin opens it.
+// it stays cheap to load at boot; the panel itself lives in adminpanel.js and is
+// fetched the first time an app shows it.
 import { defineApp, setupBridge, registerFloorCommand, lazyRender } from "../apps.js";
 import { ICON_WRENCH } from "../icons.js";
 
@@ -33,6 +33,9 @@ registerFloorCommand("/admin", {
   },
 });
 
+// A line with a button that goes to that part of Admin.
+const line = (text, topic, label) => ({ text, actions: [{ type: "open_admin", topic, label }] });
+
 export const app = defineApp({
   name: "admin",
   title: "Admin",
@@ -41,9 +44,9 @@ export const app = defineApp({
   logo: ICON_WRENCH,
   places: [], // host-mounted (the admin thread) — never user-instantiable
   snapshot: false,
-  // A companion app that leads with its Interface: opening Admin shows the
-  // settings panel (not the split), with the read-only update stream one
-  // Chat-toggle away.
+  // 🤖 On the web it's only a chat. The apps up to 0.9.18 load this page to draw
+  // the settings panel, and read here that it has two views and which is first.
+  chatOnly: typeof window !== "undefined" && !window.__lchatEmbed,
   defaultView: "interface",
   chatReadOnly: true,
   initialState: () => ({ seen: [], skipped: [] }),
@@ -64,31 +67,36 @@ export const app = defineApp({
       return { seen: [...seen, ...fresh], skipped: [...(s.skipped || []), ...fresh] };
     },
     // A report-arrival line (issue #578): the bubble in the Chat view IS the
-    // record — shell.js posts one per server-throttled burst; no state folds.
+    // record — adminway.js posts one per server-throttled burst; no state folds.
     "admin.report": (s) => s,
+    // 🤖 The same for somebody asking to join.
+    "admin.ask": (s) => s,
   },
 
-  // The Admin thread's dot lights for report lines even though your own
+  // The Admin thread's dot lights for these lines even though your own
   // client wrote them (the shell's live path skips own messages; the
   // load-time path consults this hook, so the dot survives a reload too).
-  unread: (e) => e.type === "admin.report",
+  unread: (e) => e.type === "admin.report" || e.type === "admin.ask",
 
   // A posted note reads as a message from Admin; the baseline is silent
   // housekeeping. This hook is also the companion-view opt-in (see apps.js).
   chatMessage(e) {
-    if (e.type === "admin.note" && e.text) return e.text;
+    // once: two of an admin's browsers may both have posted it.
+    if (e.type === "admin.note" && e.text) return { text: e.text, once: true };
+    const n = Number(e.n) || 1, many = n.toLocaleString();
     if (e.type === "admin.report") {
-      const n = Number(e.n) || 1;
       return n > 1
-        ? `⚠️ A report came in — ${n} are waiting in Reports.`
-        : "⚠️ A report came in — it's waiting in Reports.";
+        ? line(`${many} reports are waiting.`, "reports", "See the reports")
+        : line("A new report is waiting.", "reports", "See the report");
+    }
+    if (e.type === "admin.ask") {
+      return line(n > 1 ? `${many} people are asking to join.` : "Someone is asking to join.", "invites", "See who");
     }
     return null;
   },
 
-  // The empty-state intro shown at the top of the Chat view.
-  chatIntro: "Updates about this space are posted here — you'll see the release notes whenever your space updates itself.",
+  chatIntro: "What’s new in Eleven is posted here, along with new reports and requests to join.",
 
-  // Full-pane takeover, drawn by adminpanel.js (fetched on first open).
+  // The panel, for the apps up to 0.9.18.
   render: lazyRender("admin", () => import("../adminpanel.js")),
 });
