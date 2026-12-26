@@ -278,6 +278,16 @@ final class AdminMacTests: MacScreenTestCase {
         await press("Delete this level")
         try await db("SELECT count(*) FROM tiers", "2")
 
+        // Ben is put in a level somewhere else, with nobody else open to give him
+        // its key. Told so by the space, this app does.
+        let store = model.store, sopranos = try XCTUnwrap(model.levels.first { $0.name == "Sopranos" }).id
+        let problem = await model.put(try XCTUnwrap(model.person(store.myUserId)), in: try XCTUnwrap(model.level(sopranos)), true)
+        XCTAssertEqual(problem, "")
+        let holders = "SELECT count(*) FROM tier_keys WHERE tier_id = '\(sopranos)'"
+        try await db(holders, "3") // and Dara and Finn, who had been waiting
+        _ = try await get("/level?id=" + sopranos)
+        try await db(holders, "4")
+
         // This server takes no payments, so as if it did, until it's asked.
         route.show(.space(inst.id), at: .topic(.levels))
         await see("Sopranos")

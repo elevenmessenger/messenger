@@ -94,6 +94,7 @@ public final class ThreadStore: ObservableObject {
     private var sealedNameAttempted = false
     private var tierKeysB64: [String: String] = [:] // level id -> our unwrapped key
     private var tiers: [TierRow] = []               // /api/tiers rows, personalised
+    var levelKeys = LevelKeys()                     // who we've given a level's key to
     private var rosterLabels: [String: String] = [:]
 
     // Per-viewer names (#577): what *I* call people, opened from the sealed
@@ -332,13 +333,7 @@ public final class ThreadStore: ObservableObject {
         }
         tierKeysB64 = folded.tierKeysB64
         tiers = tierRows
-        // A level we belong to whose key hasn't reached this device: prod the
-        // holders (keyless), mirroring the web's loadTiers auto-nudge.
-        for row in tierRows where (row.mine ?? false)
-            && (row.wrapped ?? "").isEmpty && !(row.have ?? []).isEmpty {
-            let id = row.id
-            Task { await api.nudgeTier(id) }
-        }
+        passOnLevelKeys(tierRows, held: tierKeysB64, people: people, api: api)
         // Publish only real changes: most activity-driven refreshes fold to
         // the exact rows already showing (e.g. a message in the open chat its
         // own feed already rendered), and an unchanged publish still costs a

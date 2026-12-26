@@ -335,7 +335,8 @@ Frontend module layout:
   (asking first, and saying how it went), and the iPhone's `AdminScreen.swift`.
   On the Mac it's in Settings: `MacSettingsWindow.swift` (the window, and `MacSettingsRoute` to open
   it at a page), `MacAdminSpace.swift` (one space), and `AdminSpaces.swift` (which
-  spaces this person runs, and what's waiting in each).
+  spaces this person runs, and what's waiting in each). A level's key is handed on
+  to whoever's still without one by `LevelKeys.swift`, whether or not Admin is open.
 - 🤖 Letting a new device in, natively: `HomeApprovalModels.swift` (the
   exchange and its inbox), `HomeApprovalViews.swift` (the screen, an iPhone
   sheet) and `ios/LChatMac/MacApprovalWindow.swift` (the Mac's own window and
