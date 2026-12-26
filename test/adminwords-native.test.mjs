@@ -1,6 +1,6 @@
 // 🤖 The iPhone and Mac Admin say what the web's does. Every piece of text in
-// AdminWords.swift and AdminReportWords.swift, between BEGIN and END, has to be in
-// the web's words too.
+// AdminWords.swift, AdminReportWords.swift and AdminLinkWords.swift, between BEGIN
+// and END, has to be in the web's words too.
 // The parts that change (a name, a number) are cut out on both sides first.
 //   node --test test/adminwords-native.test.mjs
 import { test } from "node:test";
@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
-const web = ["adminwords", "admintopics", "adminpage", "adminpeoplepage", "adminask", "peoplebridge", "adminway", "adminreportwords", "adminreportspage"].map((f) => read(`web/static/${f}.js`)).join("\n");
+const web = ["adminwords", "admintopics", "adminpage", "adminpeoplepage", "adminask", "peoplebridge", "adminway", "adminreportwords", "adminreportspage", "adminlinkwords", "adminlinkspage", "knock"].map((f) => read(`web/static/${f}.js`)).join("\n");
 
 // The fixed parts of each "…" in Swift, without the comments.
 function pieces(swift) {
@@ -38,6 +38,12 @@ test("every word in AdminWords.swift is the web's", () => {
 test("and in AdminReportWords.swift", () => {
   const { found } = words("AdminReportWords");
   assert.ok(found.length > 60, "found only " + found.length);
+  assert.deepEqual(found.filter((p) => !web.includes(p)), []);
+});
+
+test("and in AdminLinkWords.swift", () => {
+  const { found } = words("AdminLinkWords");
+  assert.ok(found.length > 70, "found only " + found.length);
   assert.deepEqual(found.filter((p) => !web.includes(p)), []);
 });
 

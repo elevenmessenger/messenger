@@ -104,6 +104,47 @@ final class AdminMacTests: MacScreenTestCase {
         picture("log-\(look)", whole: true)
     }
 
+    private func invites(_ inst: SavedInstance) async throws {
+        MacSettingsRoute.shared.show(.space(inst.id), at: .asking)
+        await see("I sang alto with the old choir.")
+        picture("asking-\(look)", whole: true)
+        await press("Let Grace in")
+        await gone("I sang alto with the old choir.")
+        try await db("SELECT count(*) FROM instance_keys WHERE user_id IN (SELECT user_id FROM join_requests WHERE status = 'approved')", "1")
+
+        MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.invites))
+        await see("You let each person in. 1 join")
+        await see("Members can invite people")
+        picture("invites-\(look)", whole: true)
+        await press("Newsletter")
+        await see("“Anyone with the link” needs Eleven in this space")
+        await see("Joined lately")
+        picture("link-\(look)", whole: true)
+        await press("Pause this link")
+        await see("Paused. 1 join")
+        try await db("SELECT paused FROM join_links", "1")
+        await press("Give it a new address")
+        await see("Replace the “Newsletter” link with a new address?")
+        await press("Give it a new address")
+        try await db("SELECT count(*) FROM join_links WHERE revoked_at > 0", "1")
+
+        MacSettingsRoute.shared.show(.space(inst.id), at: .newLink)
+        await see("They send their name and a note")
+        AdminModel.shared(for: app.spaceLives.live(for: inst).store).newLink.name = "Open day"
+        await pause(0.3)
+        picture("newlink-\(look)", whole: true)
+        await press("Create link")
+        await see("No one has joined yet")
+        try await db("SELECT count(*) FROM join_links WHERE label = 'Open day'", "1")
+        guard case .joinLink = MacSettingsRoute.shared.path.last else { return XCTFail("the new link isn't up") }
+        XCTAssertEqual(MacSettingsRoute.shared.path.count, 1, "back from it is the list")
+        await press("Delete this link")
+        await see("It stops working at once.")
+        await press("Delete this link")
+        for _ in 0..<50 where !MacSettingsRoute.shared.path.isEmpty { await pause(0.1) }
+        XCTAssertEqual(MacSettingsRoute.shared.path, [])
+    }
+
     func testAnAdminSeesToTheirSpace() async throws {
         // The app's own main window, and Settings before there's a space.
         for _ in 0..<50 where app == nil {
@@ -154,6 +195,7 @@ final class AdminMacTests: MacScreenTestCase {
         picture("person-\(look)", whole: true)
 
         try await reports(inst)
+        try await invites(inst)
 
         // Another way in, at a person's page, and what isn't native yet.
         let finn = try await get("/sql?q=" + "SELECT%20DISTINCT%20reported_id%20FROM%20reports")
@@ -209,7 +251,7 @@ final class AdminMacTests: MacScreenTestCase {
 
         // Signed out of the space while it's showing.
         MacSettingsRoute.shared.show(.space(inst.id))
-        await see("Grace and Hugo")
+        await see("Hugo") // Grace is in
         if let chat = app.chats.first(where: { $0.origin?.absoluteString == inst.origin }) { app.remove(chat) }
         await gone("Spaces you run")
         XCTAssertEqual(MacSettingsRoute.shared.pane, .general)

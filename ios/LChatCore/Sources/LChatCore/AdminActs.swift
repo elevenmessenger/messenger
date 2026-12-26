@@ -8,7 +8,7 @@ final class AdminActs: ObservableObject {
     @Published fileprivate var asked: (words: AdminWords.Question, run: () async -> String)?
     @Published fileprivate var asking = false
     @Published private(set) var busy = false
-    @Published private(set) var said = ""
+    @Published var said = ""
 
     func ask(_ words: AdminWords.Question, _ run: @escaping () async -> String) {
         asked = (words, run)

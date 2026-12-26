@@ -2,9 +2,9 @@ import LChatCore
 import SwiftUI
 
 // 🤖 One page of a space's Admin on the iPhone, pushed like any other screen.
-// The first page, People, Reports and what's in them are native (LChatCore
-// AdminPages). The topics that aren't yet show the panel the web draws for
-// Admin's own thread.
+// The first page, People, Invites and links, Reports and what's in them are
+// native (LChatCore AdminPages). The topics that aren't yet show the panel the
+// web draws for Admin's own thread.
 struct AdminScreen: View {
     @ObservedObject var store: ThreadStore
     let place: AdminPlace
@@ -23,7 +23,7 @@ struct AdminScreen: View {
             }
             .navigationBarTitleDisplayMode(place == .home ? .large : .automatic)
             .toolbar {
-                if place == .topic(.people) {
+                if place == .topic(.people) || place == .topic(.invites) {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Invite someone", systemImage: "person.badge.plus") { inviting = true }
                     }

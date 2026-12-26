@@ -2,14 +2,18 @@ import SwiftUI
 
 // 🤖 Admin's own pages, drawn natively: the first page (what needs you, then the
 // topics), everyone in the space and one person's page, the reports and what
-// admins have done. Shared by the iPhone
-// and the Mac; each supplies its avatars and how a page is opened. The web's
-// are adminoverview.js and adminpeoplepage.js.
+// admins have done, and the invites and links. Shared by the iPhone and the Mac;
+// each supplies its avatars and how a page is opened. The web's are
+// adminoverview.js and adminpeoplepage.js.
 public enum AdminPlace: Hashable {
     case home
     case topic(AdminTopic)
     case person(String)
     case report(String)
+    /// The people asking to join.
+    case asking
+    case joinLink(String)
+    case newLink
     /// What admins have done.
     case log
 }
@@ -42,8 +46,8 @@ public struct AdminPages<Face: View>: View {
         Group {
             switch model.state {
             case .loading: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .gone: line(AdminWords.gone)
-            case .failed: line(AdminWords.load) { Button(AdminWords.tryAgain) { Task { await model.load() } }.buttonStyle(.borderedProminent) }
+            case .gone: AdminLine(AdminWords.gone)
+            case .failed: AdminLine(AdminWords.load) { Button(AdminWords.tryAgain) { Task { await model.load() } }.buttonStyle(.borderedProminent) }
             case .ready: page
             }
         }
@@ -63,6 +67,10 @@ public struct AdminPages<Face: View>: View {
         case .topic(.reports): AdminReportList(model: model, open: open, face: face)
         case .report(let id): AdminReportPage(model: model, id: id, open: open, leave: leave, face: face).id(id)
         case .log: AdminLogPage(model: model)
+        case .topic(.invites): AdminInvites(model: model, open: open)
+        case .asking: AdminAskingPage(model: model)
+        case .joinLink(let id): AdminLinkPage(model: model, id: id, open: open, leave: leave, face: face).id(id)
+        case .newLink: AdminNewLinkPage(model: model, open: open, leave: leave)
         case .topic: EmptyView() // still the web's panel, which the app draws
         }
     }
@@ -74,13 +82,23 @@ public struct AdminPages<Face: View>: View {
         case .person(let id): model.person(id).map { $0.name.isEmpty ? AdminWords.pending : $0.name } ?? ""
         case .report(let id): model.report(id).map(model.title) ?? ""
         case .log: AdminReportWords.log
+        case .asking: AdminLinkWords.asking
+        case .joinLink(let id): model.link(id)?.label ?? ""
+        case .newLink: AdminLinkWords.newTitle
         }
     }
+}
 
-    private func line(_ text: String, @ViewBuilder also: () -> some View = { EmptyView() }) -> some View {
+/// In place of a page: one line, and what can be done about it.
+struct AdminLine<Also: View>: View {
+    let text: String
+    let also: Also
+    init(_ text: String, @ViewBuilder also: () -> Also = { EmptyView() }) { (self.text, self.also) = (text, also()) }
+
+    var body: some View {
         VStack(spacing: 18) {
             Text(text).multilineTextAlignment(.center)
-            also()
+            also
         }
         .padding(24)
         .frame(maxWidth: 420, maxHeight: .infinity)
@@ -170,7 +188,7 @@ struct AdminHome: View {
                         AdminRow(title: AdminWords.reports(model.open.count), sub: model.reportsLine) { open(.topic(.reports)) } lead: { TopicIcon(topic: .reports) }
                     }
                     if !model.asking.isEmpty {
-                        AdminRow(title: AdminWords.asking(model.asking.count), sub: model.askingLine) { open(.topic(.invites)) } lead: { TopicIcon(topic: .invites) }
+                        AdminRow(title: AdminWords.asking(model.asking.count), sub: model.askingLine) { open(.asking) } lead: { TopicIcon(topic: .invites) }
                     }
                 } header: { AdminHead(AdminWords.needs) }
             }

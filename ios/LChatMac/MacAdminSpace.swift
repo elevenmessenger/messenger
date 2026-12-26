@@ -2,9 +2,9 @@ import LChatCore
 import SwiftUI
 
 // 🤖 One space's Admin on the Mac, inside Settings. The first page, People,
-// Reports and what's in them are native and shared with the iPhone (LChatCore
-// AdminPages). The topics that aren't yet show the panel the web draws for
-// Admin's own thread.
+// Invites and links, Reports and what's in them are native and shared with the
+// iPhone (LChatCore AdminPages). The topics that aren't yet show the panel the
+// web draws for Admin's own thread.
 struct MacAdminSpace: View {
     let instance: SavedInstance
     @ObservedObject var store: ThreadStore
@@ -37,13 +37,13 @@ struct MacAdminSpace: View {
         case .home: pages(.home) // its title is the space's name
         case .topic(let topic) where !topic.isNative:
             panel.navigationTitle(topic.title).navigationSubtitle(name)
-        case .topic(.people):
+        case .topic(.people), .topic(.invites):
             pages(place).navigationSubtitle(name).toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Invite someone", systemImage: "person.badge.plus") { inviting = true }
                 }
             }
-        case .topic, .person, .report, .log: pages(place).navigationSubtitle(name)
+        case .topic, .person, .report, .log, .asking, .joinLink, .newLink: pages(place).navigationSubtitle(name)
         }
     }
 

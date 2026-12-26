@@ -93,8 +93,12 @@ public enum ReadableColor {
             return UIColor(red: s.r, green: s.g, blue: s.b, alpha: s.a)
         })
     }
+    /// The app's accent from its assets, never `Color.accentColor`: UIKit answers
+    /// that with the tint, which on these screens is `accentText`. Working out
+    /// `accentText` then asked for itself until the app ran out of stack.
+    private static var appAccent: UIColor { UIColor(named: "AccentColor") ?? .systemBlue }
     private static func system(_ which: System) -> Shade {
-        let color = (which == .accent ? UIColor(Color.accentColor) : which == .red ? .systemRed : .secondaryLabel).resolvedColor(with: .current)
+        let color = (which == .accent ? appAccent : which == .red ? .systemRed : .secondaryLabel).resolvedColor(with: .current)
         var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 1)
         color.getRed(&r, green: &g, blue: &b, alpha: &a)
         return Shade(r, g, b, a)

@@ -51,7 +51,10 @@ enum AdminReportWords {
     static func day(_ ts: Int64, now: Date = .now, calendar: Calendar = .current) -> String {
         let n = AdminWords.daysAgo(ts, now: now, calendar: calendar), then = Date(timeIntervalSince1970: TimeInterval(ts))
         if n < 2 { return n == 0 ? "today" : "yesterday" }
-        if n < 7 { return then.formatted(.dateTime.weekday(.wide)) }
+        return n < 7 ? then.formatted(.dateTime.weekday(.wide)) : date(ts, now: now, calendar: calendar)
+    }
+    static func date(_ ts: Int64, now: Date = .now, calendar: Calendar = .current) -> String {
+        let then = Date(timeIntervalSince1970: TimeInterval(ts))
         let year = calendar.component(.year, from: then) != calendar.component(.year, from: now)
         return then.formatted(year ? .dateTime.day().month(.wide).year() : .dateTime.day().month(.wide))
     }

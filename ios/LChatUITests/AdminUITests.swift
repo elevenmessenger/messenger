@@ -26,6 +26,7 @@ import XCTest
         see("2 people asking to join")
         see("Grace and Hugo")
         try check("home")
+        try await invites()
         press("People")
 
         // Everyone, and a search.
@@ -110,6 +111,80 @@ import XCTest
         try await db("SELECT count(*) FROM bans", "2")
     }
 
+    /// The people asking to join, then the links, and back.
+    private func invites() async throws {
+        press("2 people asking to join")
+        see("I sang alto with the old choir.")
+        see("Newsletter link, today")
+        try check("asking")
+        press("Let Grace in")
+        XCTAssertTrue(app.buttons["Let Grace in"].waitForNonExistence(timeout: 15))
+        try await db("SELECT count(*) FROM instance_keys WHERE user_id IN (SELECT user_id FROM join_requests WHERE status = 'approved')", "1") // from this phone
+        press("Decline Hugo")
+        see("No one’s waiting.")
+        try await db("SELECT count(*) FROM join_requests WHERE status = 'pending'", "0")
+        back()
+
+        press("Invites and links")
+        see("You let each person in. 1 join")
+        try check("invites")
+        let can = app.switches["Members can invite people"].firstMatch
+        scrollTo("Invite an admin…")
+        can.switches.firstMatch.tap()
+        see("Members can now invite people.")
+        try await db("SELECT value FROM config WHERE key = 'user_invites_enabled'", "1")
+        press("Invite an admin…")
+        XCTAssertTrue(app.buttons["Copy link"].waitForExistence(timeout: 10))
+
+        press("Newsletter")
+        see("“Anyone with the link” needs Eleven in this space")
+        see("Newsletter link, today") // Grace
+        try check("link")
+        press("Copy link")
+        see("Link copied.")
+        press("How many people")
+        choose("Up to 10")
+        see("1 of 10 joins used")
+        press("Pause this link")
+        see("Paused. 1 of 10 joins used")
+        press("Turn this link back on")
+        press("Give it a new address")
+        see("Replace the “Newsletter” link with a new address?")
+        choose("Give it a new address")
+        try await db("SELECT count(*) FROM join_links WHERE revoked_at > 0", "1")
+        see("Joined lately", gone: true)
+        press("Delete this link")
+        choose("Delete this link")
+        try await db("SELECT count(*) FROM join_links WHERE revoked_at > 0", "2")
+
+        // With a bot here, a link can let people straight in.
+        _ = try await get("/sql?q=" + "INSERT INTO users(id,label,created_at,is_agent) VALUES('bot','Bot',1,1); INSERT INTO bot_configs(user_id,available_to_members,updated_at) VALUES('bot',1,1); INSERT INTO instance_keys(user_id,wrapped) VALUES('bot','x'); INSERT INTO device_tokens(token_hash,user_id,created_at) VALUES('bot','bot',1)".addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
+        press("New join link…")
+        see("They send their name and a note")
+        press("Create link")
+        see("Give the link a name first.")
+        XCTAssertTrue(look(for: { app.textFields.firstMatch.exists && clear(app.textFields.firstMatch) }), "no name field")
+        app.textFields.firstMatch.tap()
+        app.textFields.firstMatch.typeText("Open day\n")
+        press("Anyone with the link")
+        see("They won't be in any group until someone adds them.")
+        try check("newlink")
+        press("Create link")
+        press("Who gets in")
+        choose("You let each person in")
+        try await db("SELECT label || approval FROM join_links WHERE revoked_at = 0", "Open daymanual")
+        press("Who gets in")
+        choose("Anyone with the link")
+        see("Anyone who finds this link can join.")
+        try check("anyone", audit: false)
+        choose("Let anyone in")
+        try await db("SELECT approval FROM join_links WHERE revoked_at = 0", "auto")
+        back()
+        see("Anyone with the link. No one has joined yet")
+        back()
+        see("2 reports")
+    }
+
     /// From Finn's page to one of the reports about them, a warning, and back.
     private func reports() async throws {
         press("Named in 2 reports")
@@ -168,8 +243,9 @@ import XCTest
 
     private func starts(_ label: String) -> NSPredicate { NSPredicate(format: "label BEGINSWITH %@", label) }
 
-    private func see(_ text: String, line: UInt = #line) {
+    private func see(_ text: String, gone: Bool = false, line: UInt = #line) {
         let found = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        if gone { return XCTAssertTrue(found.waitForNonExistence(timeout: 10), "“\(text)” is still there", line: line) }
         XCTAssertTrue(look(for: { found.exists }), "never saw “\(text)”", line: line)
     }
 
@@ -179,9 +255,9 @@ import XCTest
         app.buttons.matching(starts(label)).allElementsBoundByIndex.last(where: clear)?.tap()
     }
 
-    /// Its middle isn't under the bar at the top or the search field.
+    /// Its middle isn't under the bar at the top or, where there is one, the search field.
     private func clear(_ b: XCUIElement) -> Bool {
-        b.isHittable && (b.frame.height < 60 || (b.frame.midY > 120 && b.frame.midY < app.frame.height - 110))
+        b.isHittable && (b.frame.height < 60 || (b.frame.midY > 120 && b.frame.midY < app.frame.height - (app.searchFields.firstMatch.exists ? 110 : 50)))
     }
 
     private func scrollTo(_ label: String, line: UInt = #line) {

@@ -85,11 +85,14 @@ public enum AdminWords {
     /// How someone got in: the link's own name, or who invited them. Empty when
     /// the space doesn't know.
     static func cameBy(_ p: AdminPerson) -> String {
-        if !p.joinedVia.isEmpty {
-            let lastWord = p.joinedVia.lowercased().split { !$0.isLetter && !$0.isNumber }.last
-            return p.joinedVia.lowercased().hasSuffix("link") && lastWord == "link" ? p.joinedVia : p.joinedVia + " link"
-        }
+        if !p.joinedVia.isEmpty { return link(p.joinedVia) }
         return p.invitedByName.isEmpty ? "" : "Invited by " + p.invitedByName
+    }
+
+    /// "Newsletter link", unless its name says so already.
+    static func link(_ name: String) -> String {
+        let lastWord = name.lowercased().split { !$0.isLetter && !$0.isNumber }.last
+        return name.lowercased().hasSuffix("link") && lastWord == "link" ? name : name + " link"
     }
 
     /// What a button on someone's page asks first: the question, what it means,
@@ -143,7 +146,7 @@ public enum AdminTopic: String, CaseIterable, Hashable, Identifiable {
     }
 
     /// Whether AdminPages draws it. The rest still show the web's panel.
-    public var isNative: Bool { [.people, .reports].contains(self) }
+    public var isNative: Bool { [.people, .invites, .reports].contains(self) }
 
     public var symbol: String {
         switch self {
