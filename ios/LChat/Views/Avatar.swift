@@ -71,6 +71,9 @@ struct Avatar: View {
             }
         }
         .task(id: source) { await load() }
+        // 🤖 Whoever it's a picture of is named beside it. Read out too, a row
+        // began with the initial: "B, Ben".
+        .accessibilityHidden(true)
     }
 
     // The presence green (#34C759) — same as PresenceStatusLine's online dot.
