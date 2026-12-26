@@ -13,6 +13,7 @@
 // words in their name; LCHAT_SHOTS=<an existing folder> keeps pictures of the
 // page instead of running the cases.
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { TOPICS, GONE } from "../web/static/admintopics.js";
 import { ADMIN, ENGINE, SPACE, ask, at, browse, closed, embedded, focused, hash, link, member, name, palette, person, post, report, run, sleep, sql, until } from "./adminbrowser.mjs";
 
@@ -292,6 +293,62 @@ const cases = {
       await closed(page);
       assert.equal((await page.locator(".composer .composer-input").innerText()).trim(), "half written");
     }
+  },
+  "one of its files never comes, and then it does": async () => {
+    const { page } = await person({ serviceWorkers: "block" });
+    let held = 0, holding = true;
+    await page.route("**/adminlinkspage.js", (r) => { if (holding) held++; else r.continue(); });
+    const t = Date.now();
+    await palette(page, "admin");
+    await until("asked for", () => held, (n) => n === 1);
+    await page.getByText("This page couldn’t be loaded.").waitFor({ timeout: 40_000 });
+    assert.ok(Date.now() - t > 19_000, "it was given time");
+    holding = false;
+    await page.getByRole("button", { name: "Try again" }).click();
+    await at(page, "Overview");
+  },
+  "the first try gives up after a second one opened it": async () => {
+    const { page } = await person({ serviceWorkers: "block" });
+    let held = 0;
+    await page.route("**/adminlinkspage.js", (r) => { if (held++) r.continue(); });
+    await palette(page, "admin");
+    await until("asked for", () => held, (n) => n === 1);
+    await page.evaluate(() => { location.hash = "#admin/people"; });
+    await at(page, "People");
+    await sleep(22_000);
+    await at(page, "People");
+    assert.equal(await page.locator(".adminpage-says").count(), 0, "it replaced a page that works");
+  },
+  "a slow connection that keeps going isn't cut off": async () => {
+    // Four pieces, eight seconds apart, from a server of its own.
+    const slow = createServer(async (q, r) => {
+      const file = Buffer.from(await (await fetch(SPACE + q.url)).arrayBuffer()), part = Math.ceil(file.length / 4);
+      r.writeHead(200, { "Content-Type": "text/javascript", "Access-Control-Allow-Origin": "*" });
+      for (let i = 0; i < 4; i++) { r.write(file.subarray(i * part, (i + 1) * part)); await sleep(8000); }
+      r.end();
+    });
+    await new Promise((done) => slow.listen(0, "127.0.0.1", done));
+    const { page, load } = await person({ serviceWorkers: "block" });
+    if (ENGINE === "webkit") {
+      // Only here do the page's own rules (CSP) stop it fetching from there.
+      await page.route(SPACE + "/", async (r) => {
+        const res = await r.fetch(), { "content-security-policy": _, ...headers } = res.headers();
+        await r.fulfill({ response: res, headers });
+      });
+      await load();
+    }
+    let first = true;
+    await page.route("**/adminlinkspage.js", (r) => {
+      if (!first) return r.continue();
+      first = false;
+      r.continue({ url: `http://127.0.0.1:${slow.address().port}${new URL(r.request().url()).pathname}` });
+    });
+    const t = Date.now();
+    await palette(page, "admin");
+    await page.locator(".adminpage-main h1").first().waitFor({ timeout: 60_000 });
+    await at(page, "Overview");
+    assert.ok(Date.now() - t > 30_000, "it really was slow");
+    slow.close();
   },
   "inside the iPhone and Mac apps, it's still the panel": async () => {
     const who = await person();
