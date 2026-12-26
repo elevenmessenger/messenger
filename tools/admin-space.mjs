@@ -81,8 +81,12 @@ await named(isla.id, "Isla");
 await named(aoife.id, "Aoife");
 sql(`UPDATE users SET created_at=${now - 3 * DAY} WHERE id='${isla.id}'`);
 
-createServer((req, res) => {
+createServer(async (req, res) => {
   const at = new URL(req.url, "http://x");
+  if (at.pathname === "/level") { // Ben puts himself in a level, in another app
+    await post(`/api/tiers/${at.searchParams.get("id")}/members`, { token: ben.token, user_id: ben.id });
+    return res.end();
+  }
   if (!["/link", "/sql"].includes(at.pathname)) return res.writeHead(404).end(); // the phone's home server, which isn't there
   res.end(at.pathname === "/link" ? `${s.url}/join/join#${buildInviteFragment(aoife.T, "Aoife")}` : sql(at.searchParams.get("q")));
 }).listen(Number(port), "127.0.0.1");

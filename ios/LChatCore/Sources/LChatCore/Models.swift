@@ -361,6 +361,9 @@ public struct TierRow: Codable, Identifiable {
 
     public var visibility: String? = nil
     public var hidden: Bool? = nil
+    /// The public key of each member still waiting for the level's key, for
+    /// somebody who has it and may share no chat with them.
+    public var needs: [String: String]? = nil
     /// Everyone who had its key has gone, so it can't be used any more.
     public var key_lost: Bool? = nil
 

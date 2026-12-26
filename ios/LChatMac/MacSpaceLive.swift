@@ -148,7 +148,7 @@ final class MacSpaceLive {
         // isAdmin-gated UI read — without this a stale copy would
         // persist until the next msg/edit/delete.
         guard frame.ephemeral != true,
-              ["msg", "edit", "delete", "role_changed", "pinned_changed", "thread_settings"].contains(frame.type) else { return }
+              (["msg", "edit", "delete", "role_changed", "pinned_changed", "thread_settings"] + LevelKeys.frames).contains(frame.type) else { return }
         if frame.type == "msg" { notifyIfBackgrounded(frame) }
         scheduleRefresh()
     }

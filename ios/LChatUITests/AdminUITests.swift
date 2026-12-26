@@ -338,6 +338,21 @@ import XCTest
         choose("Delete this level")
         see("New level…")
         try await db("SELECT count(*) FROM tiers", "2")
+
+        // Ben is put in a level somewhere else, with nobody else open to give him
+        // its key. Told so by the space, this app does.
+        press("Sopranos")
+        press("Members")
+        let me = app.switches.matching(starts("Aoife")).firstMatch
+        XCTAssertTrue(look(for: { me.exists && clear(me) }), "no Aoife")
+        me.switches.firstMatch.tap()
+        let holders = "SELECT count(*) FROM tier_keys k JOIN tiers t ON t.id = k.tier_id WHERE t.name = 'Sopranos'"
+        try await db(holders, "3") // and Dara and Finn, who had been waiting
+        let id = try await get("/sql?q=" + "SELECT id FROM tiers WHERE name = 'Sopranos'".addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
+        _ = try await get("/level?id=" + id)
+        try await db(holders, "4")
+        back()
+        back()
         back()
         see("2 reports")
     }
