@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"time"
 
+	"lchat/internal/client"
 	"lchat/internal/e2ee"
 )
 
@@ -38,7 +39,7 @@ func (r *Runtime) schedule(threadID string, key []byte, payload map[string]any, 
 // unschedule cancels a pending schedule. Cancelling one that already fired
 // succeeds quietly (races are by design, matching the server's semantics).
 func (r *Runtime) unschedule(id string) error {
-	return r.del("/api/schedule/" + url.PathEscape(id) + "?token=" + url.QueryEscape(r.Session.Token))
+	return r.del("/api/schedule/" + url.PathEscape(id) + "?" + client.TokenHere)
 }
 
 // listSchedules returns a thread's pending schedules.

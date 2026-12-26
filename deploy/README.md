@@ -51,6 +51,9 @@ Bare `./deploy/ops` lists the verbs:
                                  # OWN TERMINAL: print one "start a space" link
 ./deploy/ops spaceinvite mint --uses N [--days N]
                                  # OWN TERMINAL: a shared link, N people, one space each
+./deploy/ops spaceadmin link <host> [--apply]
+                                 # OWN TERMINAL: a space with no admin: a link that makes
+                                 #  someone already in it one (dry run until --apply)
 ./deploy/ops homesupport status  # read-only: is home's support lookup on?
 ./deploy/ops homesupport configure [--rotate]
                                  # OWN TERMINAL: support key -> vault; its hash -> home's env

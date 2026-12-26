@@ -378,6 +378,9 @@ Frontend module layout:
 - 🤖 `invitebinds.js` — checking that somebody who joined is who was invited: the
   key from each link made for them, kept in this browser, and the check. Browser
   suite: `test/resent-invite.browser.mjs`.
+- 🤖 `removeperson.js` — removing or banning someone from their profile card or
+  the ⋮ menu of a chat with them, in the words of Admin's People page
+  (`adminwords.js`). Browser suite: `test/remove-person.browser.mjs`.
 - 🤖 `deeplinks.js` — what the address or a tapped notification asked for (a chat,
   a link to a message, a release note), and going there.
 - 🤖 `adminnotes.js` — release notes posted into Admin's Chat view: which, and only
@@ -412,6 +415,13 @@ Frontend module layout:
   open). Words and rules in `adminspacewords.js` (pure, tested); what they read and
   save is in `settingsbridge.js`, split out of `shell.js` and used by the old panel
   and the setup conversation too. Browser suite: `test/admin-settings.browser.mjs`.
+- 🤖 `adminappspage.js` + `adminbotspage.js` — Admin's Apps and bots: what members
+  can use and make, the bots (`#admin/apps/bots`, `bot-<id>`, `new`) and the
+  installed apps (`installed`, `app-<name>`, `paste`). Words and addresses in
+  `adminappswords.js` (pure, tested); what they ask the server is in
+  `adminappsbridge.js`, where a bot's link is made in the browser. Admin's own
+  chat, and the iPhone and Mac apps, still show `adminpanel.js`'s sections.
+  Browser suite: `test/admin-apps.browser.mjs`.
 - 🤖 `sealedbranding.js` — the space's name, description, photo and contact, sealed
   or not (`docs/no-plaintext.md`), for everything that reads or changes them. Any
   admin can seal, unseal or change them, so each change starts from a fresh read
@@ -422,6 +432,9 @@ Frontend module layout:
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier
   list load/render, per-tier key unwrap, and member subscribe/cancel/resume/
   change/portal calls. The verbs newchat/groupactions use stay in the seam.
+  🤖 A level's key is handed on by whoever has it, also to someone they share no
+  chat with (`internal/messenger/levelkeys.go`; browser suite
+  `test/level-keys.browser.mjs`).
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
