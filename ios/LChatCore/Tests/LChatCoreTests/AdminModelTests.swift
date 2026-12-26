@@ -57,6 +57,20 @@ final class AdminModelTests: XCTestCase {
         XCTAssertEqual(AdminWords.cameBy(m.person("dara")!), "Newsletter link")
     }
 
+    /// A space that hasn't been updated sends no names, photos or keys here.
+    func testAnOlderSpaceStillHasTheNamesTheAppKnows() async throws {
+        try serve()
+        let old = ["aoife", "finn", "dara"].map { ["id": $0, "label": "", "joined": true, "joined_at": now, "created_at": now, "role": "member"] as [String: Any] }
+        AdminServer.gets["/api/admin/users"] = ["users": old]
+        let m = model()
+        m.store.roster = try JSONDecoder().decode([RosterEntry].self, from: Data(#"[{"user_id":"finn","label":"Finn","public_key":"pub","avatar":"photo"}]"#.utf8))
+        await m.load()
+        XCTAssertEqual(m.person("finn")?.name, "Finn")
+        XCTAssertEqual(m.person("finn")?.publicKey, "pub", "so a chat can be started with them")
+        XCTAssertEqual(m.person("finn")?.avatar, "photo")
+        XCTAssertEqual(m.person("dara")?.name, "Someone", "no chat with them, so no name to show")
+    }
+
     func testAReadThatFailsLeavesWhatsThere() async throws {
         let m = model()
         await m.load()
