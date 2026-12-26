@@ -7,7 +7,7 @@
 #   ./deploy/ops carloku deploy [app] [--label "one line"]
 #   ./deploy/ops carloku status [app]
 #   ./deploy/ops carloku bots   [app] --space <host> [--bots-app <a>] [--place fleet/<f>]   (LCHAT_ADMIN_TOKEN=<the space's>)
-#   ./deploy/ops carloku bots-limit [app] [--apply]   (how long a bot runs before Carloku restarts it; dry run until --apply)
+#   ./deploy/ops carloku bots-limit [app] [--apply]   (ask for a day between restarts; dry run until --apply)
 #   ./deploy/ops carloku fleet  <verb> …   (our own boxes as a Carloku fleet — ops-carloku-fleet.sh)
 #   ./deploy/ops carloku service <verb> <svc> …   (a sibling service onto its own app — ops-carloku-service.sh)
 #   ./deploy/ops carloku status-site <verb> …      (the status site's own app — ops-carloku-status.sh)
@@ -101,6 +101,8 @@ esac
 # it's doing. Always given: left out, it's an hour, and --no-hibernate doesn't
 # change that. 0 also means an hour, so it can't be turned off. It's there for a
 # worker that has got stuck, which is worth keeping, so a day and not a year.
+# This is what we ask for. On 26 December 2026 Carloku still stopped the bots
+# every hour (docs/carlos-deploy.md).
 BOTS_MAX_RUN=24h
 # sidecar_policy <bots app>: the app's settings for every bot. The whole set
 # each time, because one that's left out can go back to its default.
@@ -301,10 +303,10 @@ bots-limit)
   case "$APP" in *-bots) ;; *) die "'$APP' isn't a bots app (they end in -bots)" ;; esac
   names="$(sidecars)" || die "can't list $APP's bots"
   [ -n "$names" ] || die "$APP has no bots"
-  echo "ops carloku: $APP's bots ($(echo $names)) would run up to $BOTS_MAX_RUN before Carloku restarts them"
+  echo "ops carloku: would ask Carloku to let $APP's bots ($(echo $names)) run up to $BOTS_MAX_RUN. On 26 December 2026 it still stopped them every hour after this was set"
   if [ -z "$APPLY" ]; then echo "Dry run. Add --apply."; exit 0; fi
   sidecar_policy "$APP"
-  echo "ops carloku: set. Carloku doesn't show the limit, so look again in two hours: this should list no restarts by then"
+  echo "ops carloku: asked. Carloku doesn't show the limit, so look again in two hours: if it worked, this lists no restarts by then"
   echo "  carlos logs ${C[*]} --stream platform --since 90m"
   echo "Undo: carlos sidecars enable -account $ACCOUNT -app $APP -args \"bot run\" -no-hibernate -max-run 1h -channel edge"
   ;;

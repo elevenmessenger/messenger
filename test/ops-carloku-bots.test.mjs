@@ -38,7 +38,7 @@ test("--apply gives the whole policy, with a day", () => {
 test("anything short of that changes nothing", () => {
   const dry = limit([]);
   assert.equal(dry.status, 0);
-  assert.match(dry.out, /\(one two\) would run up to 24h[\s\S]*Dry run/);
+  assert.match(dry.out, /would ask Carloku to let eleven-bots's bots \(one two\) run up to 24h[\s\S]*Dry run/);
   assert.deepEqual(dry.set, []);
   for (const [args, env, says] of [
     [["eleven", "--apply"], {}, /isn't a bots app/],
