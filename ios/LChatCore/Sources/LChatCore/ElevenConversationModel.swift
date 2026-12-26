@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -82,11 +83,23 @@ public final class ElevenConversationModel: ObservableObject {
     /// through phraseSheetFinished — the beat's settle carries on from there.
     public var makePhrase: (() -> Void)?
     /// Set once the host's sheet saved a phrase (the beat's bridge.hasPhrase).
-    private var phraseSaved = false
+    private(set) var phraseSaved = false
 
     /// The host's report from the make-a-phrase sheet.
     public func phraseSheetFinished(saved: Bool) {
         if saved { phraseSaved = true }
+    }
+
+    /// 🤖 A phrase was saved on some other screen, such as "Make sure you can
+    /// always get back in", which can open over this chat. If Eleven has
+    /// already asked for one, that's the answer; if not, it never asks.
+    private var phraseHeard: AnyCancellable?
+    private func hearPhraseMade() {
+        phraseSaved = true
+        Self.phraseMade(asked: said["q-phrase-intro"] == true, env: env)
+    }
+    static func phraseMade(asked: Bool, env: FlowEnv) {
+        if asked { env.vars["phraseOpened"] = .bool(true) } else { env.flags["phraseNudge"] = .bool(false) }
     }
 
     /// 🤖 "Not now" quiets the nudge for 30 days on this device (decision 5).
@@ -124,6 +137,9 @@ public final class ElevenConversationModel: ObservableObject {
         self.api = instance.baseURL.map { LChatAPI(baseURL: $0, token: instance.deviceToken) }
         self.key = try? GroupKey(base64url: thread.threadKeyB64)
         self.myUserId = myUserId
+        phraseHeard = NotificationCenter.default.publisher(for: HomeSync.phraseMade).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.hearPhraseMade() }
+        }
     }
 
     let myUserId: String
@@ -169,7 +185,11 @@ public final class ElevenConversationModel: ObservableObject {
         publishedName = (mine?.label_blob?.isEmpty == false) ? (mine?.label ?? "") : ""
         let carried = instance.screenName.trimmingCharacters(in: .whitespacesAndNewlines)
         env.flags["suggested"] = .string(appId == "welcome" && publishedName.isEmpty ? carried : "")
-        env.flags["namedAtJoin"] = .bool(appId == "welcome" && WelcomeLanding.namedAtJoin(instance))
+        // 🤖 An admin can type someone's name into their invite, so having a
+        // name here doesn't mean they've been before. Until Eleven has said
+        // something in this chat, it's a first visit: greet them as one.
+        env.flags["namedAtJoin"] = .bool(appId == "welcome"
+            && (WelcomeLanding.namedAtJoin(instance) || (said.isEmpty && steps.isEmpty)))
         // The roster carries no role natively — the greeting falls back to
         // "run by one of its members" (setup's creator IS the admin anyway).
         env.flags["adminName"] = .string("")
@@ -234,7 +254,7 @@ public final class ElevenConversationModel: ObservableObject {
                let ways = try? await HomeSync.unlockWays() {
                 due = Self.phraseNudgeDue(ways)
             }
-            env.flags["phraseNudge"] = .bool(due)
+            env.flags["phraseNudge"] = .bool(due && !phraseSaved)
             env.live["bridge.hasPhrase"] = { [weak self] in .bool(self?.phraseSaved ?? false) }
         }
         if appId == "setup" {

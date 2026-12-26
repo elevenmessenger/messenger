@@ -61,6 +61,14 @@ final class ElevenConversationModelTests: XCTestCase {
         XCTAssertEqual(text, "just a message")
     }
 
+    /// 🤖 A phrase saved on any screen reaches the conversation.
+    func testHearsAPhraseMadeOnAnotherScreen() throws {
+        let model = try makeModel()
+        XCTAssertFalse(model.phraseSaved)
+        NotificationCenter.default.post(name: HomeSync.phraseMade, object: nil)
+        XCTAssertTrue(model.phraseSaved)
+    }
+
     func testDismissWithNoWaiterStillClearsThePill() throws {
         // The web twin: cancelAnswer on an idle thread still clears the label.
         let model = try makeModel()
