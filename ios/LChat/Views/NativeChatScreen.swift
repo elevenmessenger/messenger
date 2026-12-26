@@ -497,7 +497,6 @@ struct NativeChatScreen: View {
                     Avatar(name: store.displayName(for: e), size: 72,
                            source: store.avatarSource(for: e))
                 }
-                .presentationDetents([.medium])
             }
             // Report a message to the admins (#578) — the shared sheet, with
             // the message as evidence and this thread's client-side name.

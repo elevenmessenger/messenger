@@ -46,6 +46,19 @@ public struct MemberProfileSheet<AvatarView: View>: View {
     private var isPerson: Bool { !(entry?.isAgent ?? false) && uid != store.myUserId }
 
     public var body: some View {
+        #if os(iOS)
+        // 🤖 Half a screen tall, so a bigger text size or an admin's two extra
+        // buttons run past the end of it.
+        ScrollView { card.frame(maxWidth: .infinity) }
+            .scrollBounceBehavior(.basedOnSize)
+            .overlay(alignment: .topTrailing) { done.padding(.trailing, 14).padding(.top, 4) } // clear of the corner
+            .presentationDetents([.medium, .large])
+        #else
+        card.overlay(alignment: .topTrailing) { done }
+        #endif
+    }
+
+    private var card: some View {
         VStack(spacing: 10) {
             if let entry {
                 avatar(entry)
@@ -195,17 +208,18 @@ public struct MemberProfileSheet<AvatarView: View>: View {
         .padding(24)
         .padding(.top, 8) // room for the Done control above the avatar
         .frame(minWidth: 280)
-        // A sheet needs an explicit way out — macOS has no swipe-down and no
-        // click-outside, and Esc only works when a button claims cancelAction.
-        // While the rename editor is up, ITS Cancel owns Esc (cancel the edit,
-        // not the card), so Done yields the shortcut.
-        .overlay(alignment: .topTrailing) {
-            Button("Done") { dismiss() }
-                .buttonStyle(.borderless)
-                .keyboardShortcut(editing ? nil : .cancelAction)
-                .padding(10)
-                .accessibilityLabel("Close profile")
-        }
+    }
+
+    // A sheet needs an explicit way out — macOS has no swipe-down and no
+    // click-outside, and Esc only works when a button claims cancelAction.
+    // While the rename editor is up, ITS Cancel owns Esc (cancel the edit,
+    // not the card), so Done yields the shortcut.
+    private var done: some View {
+        Button("Done") { dismiss() }
+            .buttonStyle(.borderless)
+            .keyboardShortcut(editing ? nil : .cancelAction)
+            .padding(10)
+            .accessibilityLabel("Close profile")
     }
 
     // The per-viewer names block: the pending keep/adopt choice, the
