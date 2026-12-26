@@ -35,8 +35,8 @@ test("what's asked before somebody is taken out", () => {
 });
 
 test("counts", () => {
-  assert.match(W.waiting(1), /^1 person is waiting for their key/);
-  assert.match(W.waiting(1200), /^1,200 people are waiting for their keys/);
+  assert.equal(W.waiting(1), "1 person is waiting for their key to this level. They’ll get it when someone who has it opens Eleven on the web.");
+  assert.equal(W.waiting(1200), "1,200 people are waiting for their keys to this level. They’ll get them when someone who has one opens Eleven on the web.");
 });
 
 test("where the pages are: a level is never taken for one of the others", () => {

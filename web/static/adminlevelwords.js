@@ -24,8 +24,8 @@ export const NOT_IN = "To keep a group to this level, you need to be in it yours
 export const LOST = "This level can’t be used any more, because the last person in it has left. Delete it and make a new one.";
 export const DELETE = "Delete this level";
 export const DELETE_NO = "A group is still kept to this level. Change the group first.";
-export const waiting = (n) => several(n, "1 person is waiting for their key to this level. They’ll get it when someone who has it is online.",
-  (many) => `${many} people are waiting for their keys to this level. They’ll get them when someone who has one is online.`);
+export const waiting = (n) => several(n, "1 person is waiting for their key to this level. They’ll get it when someone who has it opens Eleven on the web.",
+  (many) => `${many} people are waiting for their keys to this level. They’ll get them when someone who has one opens Eleven on the web.`);
 // What people pay for a level ends when an admin takes them out of it or deletes
 // it (internal/messenger/endsubs.go). Something bought once has nothing to end.
 // Somebody can be paying for one that's no longer for sale: the server tells an
