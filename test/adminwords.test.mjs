@@ -30,6 +30,8 @@ test("how long ago goes by the calendar", () => {
   assert.equal(W.invitedAgo(ago(3), NOW), "Invited 3 days ago");
   assert.equal(W.invitedAgo(ago(-1), NOW), "Invited today", "a clock that's a little ahead");
   assert.equal(W.notJoined(ago(3), NOW), "Invited 3 days ago. Hasn’t joined yet.");
+  assert.equal(W.waitingLine({ created_at: ago(3) }, NOW), "Invited 3 days ago. Hasn’t joined yet.");
+  assert.equal(W.waitingLine({ created_at: ago(0, 8), joins_as_admin: true }, NOW), "Invited today. Hasn’t joined yet. They’ll be an admin when they join.");
 });
 
 test("how someone came, and when", () => {
