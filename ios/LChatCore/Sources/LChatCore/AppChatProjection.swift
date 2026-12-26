@@ -13,6 +13,7 @@ public enum AppChatProjection {
         public var type: String?
         public var text: String?
         public var app: String?     // groupapps.add / groupapps.remove
+        public var n: Int?          // admin.report
         public var when: Double?    // ms since epoch (remind.add)
         public var notice: Notice?
         public struct Notice: Codable { public var body: String? }
@@ -23,12 +24,13 @@ public enum AppChatProjection {
     public static let intros: [String: String] = [
         "todo": "This is the start of your chat history with To-do. Just type something to add it as a to-do — e.g. buy milk. You can see, add, and check off to-dos in the Interface view.",
         "remind": "This is the start of your chat history with Reminders. Just type what and when — e.g. call mum in 10 minutes, or standup at 9:00. You can see and manage your reminders in the Interface view.",
+        "admin": "Updates about this space are posted here — you'll see the release notes whenever your space updates itself.",
     ]
 
     // Inline (not ThreadStore.personalApps): projections run off-main in the
     // detached history fold, and that catalog is main-actor state.
     public static func title(_ appID: String) -> String {
-        ["todo": "To-do", "remind": "Reminders"][appID] ?? appID
+        ["todo": "To-do", "remind": "Reminders", "admin": "Admin"][appID] ?? appID
     }
 
     /// One projected chat line answered by the APP HOST (docs/native-apps.md
@@ -104,6 +106,14 @@ public enum AppChatProjection {
             return ("added \(groupAppTitle(e.app)) to this chat", true, "groupapps")
         case "groupapps.remove":
             return ("removed \(groupAppTitle(e.app)) from this chat", true, "groupapps")
+        // 🤖 Admin's update stream, word for word from apps/admin.js.
+        case "admin.note":
+            guard let text = e.text, !text.isEmpty else { return nil }
+            return (text, false, "admin")
+        case "admin.report":
+            let n = e.n ?? 1
+            return (n > 1 ? "⚠️ A report came in — \(n) are waiting in Reports."
+                          : "⚠️ A report came in — it's waiting in Reports.", false, "admin")
         default:
             return nil
         }

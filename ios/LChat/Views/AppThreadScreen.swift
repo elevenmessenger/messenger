@@ -38,6 +38,10 @@ struct AppThreadScreen: View {
     @Binding private var path: [Route]
     @Environment(\.dismiss) private var dismiss
 
+    /// 🤖 The chat a tapped notification wants on its Chat view, for that visit
+    /// only: opened any other way, the app comes up in its own.
+    static var chatWanted: String?
+
     @MainActor
     init(instance: SavedInstance, thread: ChatThread, store: ThreadStore,
          path: Binding<[Route]>) {
@@ -51,7 +55,7 @@ struct AppThreadScreen: View {
             hasInterface = !chatOnly
             chatReadOnly = readOnly
             _mode = State(initialValue:
-                (defaultView == "interface" && !chatOnly) ? "interface" : "chat")
+                (defaultView == "interface" && !chatOnly && Self.chatWanted != thread.id) ? "interface" : "chat")
         case .schema(let companion):
             hasChat = companion
             hasInterface = true
@@ -66,6 +70,22 @@ struct AppThreadScreen: View {
     }
 
     var body: some View {
+        content
+            .onAppear(perform: showWanted)
+            .onReceive(NotificationCenter.default.publisher(for: .lchatChatWanted)) { _ in showWanted() }
+            .task(id: mode) {
+                guard mode == "chat", thread.appId == "admin" else { return }
+                await AdminNotes.bring(instance, thread: thread, myUserId: store.myUserId)
+            }
+    }
+
+    private func showWanted() {
+        guard Self.chatWanted == thread.id else { return }
+        Self.chatWanted = nil
+        if hasChat { mode = "chat" }
+    }
+
+    @ViewBuilder private var content: some View {
         if mode == "chat", hasChat {
             NativeChatScreen(instance: instance, thread: thread, store: store,
                              path: $path, readOnlyChat: chatReadOnly,
