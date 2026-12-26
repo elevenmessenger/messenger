@@ -74,6 +74,8 @@ final class AdminMacTests: MacScreenTestCase {
         MacSettingsRoute.shared.open()
         await see("Aoife")
         await pause(0.5)
+        // Whoever's using this Mac may be in another app, which keeps the front.
+        if !window.isKeyWindow { NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window); await pause(0.2) }
         XCTAssertEqual(Set(spaces.asked.keys), [inst.id])
         let first = spaces.asked
         for _ in 0..<3 { NotificationCenter.default.post(name: active, object: NSApp); await pause(0.2) }
