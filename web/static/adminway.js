@@ -14,6 +14,7 @@ import { openAppThread } from "/static/apps.js";
 import { injectStyles } from "/static/appmount.js";
 import { h } from "/static/dom.js";
 import { ICON_CHEVRON_LEFT } from "/static/icons.js";
+import { fetchFiles } from "/static/lazyparts.js";
 import { session, roster, myUserId, threadApp, threadKeys, activeId, unread, ws } from "/static/shellstate.js";
 import { verbs } from "/static/shellverbs.js";
 import { GONE, LOAD, placeIn } from "/static/admintopics.js";
@@ -95,12 +96,7 @@ export function startAdmin() {
 // message that's being edited. A fetch that failed can be made again, and the
 // import then finds the files in the browser's cache.
 export const PARTS = ["adminappsbridge", "adminappspage", "adminappswords", "adminask", "adminbotspage", "adminlevelsbridge", "adminlevelspage", "adminlevelwords", "adminlinkspage", "adminlinkwords", "adminoverview", "adminpage", "adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "adminpeoplepage", "adminprofilepage", "adminreportspage", "adminreportwords", "adminrows", "adminserverpage", "adminspacewords", "adminwords", "aimodels", "contribute-ui", "invitelink"];
-const fetchParts = () => Promise.all(PARTS.map(async (name) => {
-  const path = `/static/${name}.js`;
-  const r = await fetch(import.meta.resolve ? import.meta.resolve(path) : path);
-  if (!r.ok) throw new Error(path + ": " + r.status);
-  await r.arrayBuffer(); // all of it, or it isn't kept
-}));
+const QUIET = 20_000; // how long to go without hearing anything before saying so
 
 // follow makes the page match the address.
 async function follow() {
@@ -115,7 +111,7 @@ async function follow() {
     const mine = page;
     let made;
     try {
-      await fetchParts();
+      await fetchFiles(PARTS.map((name) => name + ".js"), QUIET);
       const m = await import("/static/adminpage.js");
       if (page !== mine || !verbs.isAdmin()) return; // closed, or no longer an admin
       if (shown) return shown.show(placeIn(location.hash) || { topic: "", id: "" });
@@ -123,7 +119,7 @@ async function follow() {
       made = m.mount(page);
     } catch (e) {
       console.error("admin page:", e);
-      if (page === mine) say(LOAD, h("button", { type: "button", onclick: follow }, "Try again"));
+      if (page === mine && !shown) say(LOAD, h("button", { type: "button", onclick: follow }, "Try again"));
       return;
     }
     shown = made;

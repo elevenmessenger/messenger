@@ -443,3 +443,37 @@ func TestADMInviteCutShort(t *testing.T) {
 		t.Error("something of it is left")
 	}
 }
+
+// The People page says when an unused invite makes its person an admin.
+func TestThePeoplePageKnowsWhoJoinsAsAnAdmin(t *testing.T) {
+	r := newInviteRig(t)
+	says := func(uid string) bool {
+		t.Helper()
+		users, err := r.srv.db.listUsers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return findUser(t, users, uid).JoinsAsAdmin
+	}
+	jo, kit := r.link("jo", "", `,"grants_admin":true`), r.link("kit", "", "")
+	if !says(jo) || says(kit) {
+		t.Errorf("jo %v, kit %v", says(jo), says(kit))
+	}
+	// Made again without saying so, it's still an admin's.
+	r.link("jo2", jo, "")
+	r.srv.db.sql.Exec("UPDATE key_invites SET expires_at = 1 WHERE id = 'jo'")
+	if !says(jo) {
+		t.Error("made again")
+	}
+	// A join that was cut short has used the link up, and left the role behind.
+	r.claim("jo2")
+	r.later()
+	if !says(jo) {
+		t.Error("cut short")
+	}
+	r.link("jo3", jo, "")
+	r.join("jo3")
+	if says(jo) || r.srv.db.userRole(jo) != "admin" {
+		t.Errorf("joined: %v, %s", says(jo), r.srv.db.userRole(jo))
+	}
+}

@@ -77,13 +77,13 @@ export function reportPage({ bridge, reload, redraw }) {
       if (said !== true) return said || R.FAIL;
       did.set(r.id, [...(did.get(r.id) || []), { action, to }]);
     }
-    const as = deed ? action : did.get(r.id)?.at(-1).action || action;
-    const ok = await bridge.resolveReport(r.id, as);
+    // What it was closed as, which isn't always what was asked (peoplebridge.js).
+    const as = await bridge.resolveReport(r.id, deed ? action : did.get(r.id)?.at(-1).action || action);
     if (id === r.id) {
       drop();
       landing = true; // paint puts the focus on the line that says it's closed
     }
-    if (ok) {
+    if (as) {
       // It is closed, even if nothing can be read again just now.
       did.delete(r.id);
       drafts.delete(r.id);
@@ -202,11 +202,12 @@ export function logPage({ bridge }) {
     repaint(list, entries && entries.length > 0 && rows(entries.map((e) => row({ key: String(e.id), title: R.deedLine(e), sub: R.timeOf(e.ts) }))));
   };
   // read gets the latest, or the ones before the last it has. New ones go above
-  // what's already here, so someone reading further down keeps their place.
+  // what's already here, so someone reading further down keeps their place, and
+  // the older ones they've asked for still come.
   async function read(back) {
-    const mine = ++turn, button = back ? older : again;
-    const got = await bridge.audit(back ? entries.at(-1).id : 0);
-    if (mine !== turn || !on) return;
+    const mine = back ? 0 : ++turn, button = back ? older : again, last = back && entries.at(-1).id;
+    const got = await bridge.audit(last || 0);
+    if (!on || (back ? entries.at(-1).id !== last : mine !== turn)) return;
     if (!got) return paint(!entries || !!back);
     const pressed = document.activeElement === button;
     if (back) {

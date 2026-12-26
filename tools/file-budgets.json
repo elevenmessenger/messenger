@@ -4,13 +4,12 @@
   "files": {
     "home/s3store.go": 1611,
     "internal/bot/appbuild.go": 1123,
-    "internal/bot/runtime.go": 1116,
     "internal/cloud/store.go": 1091,
     "internal/fleet/activator.go": 1405,
     "internal/fleet/control.go": 1665,
     "internal/fleet/updater.go": 1195,
     "internal/messenger/db.go": 5671,
-    "internal/messenger/server.go": 4653,
+    "internal/messenger/server.go": 4518,
     "ios/LChat/Views/FlippedChatFeed.swift": 1022,
     "ios/LChat/Views/NativeChatScreen.swift": 2966,
     "ios/LChat/Views/SignInWithEleven.swift": 1254,
@@ -28,9 +27,9 @@
     "web/static/admin.js": 1024,
     "web/static/apps.js": 2569,
     "web/static/apps/chat.js": 5325,
-    "web/static/groupactions.js": 1480,
+    "web/static/groupactions.js": 1388,
     "web/static/newchat.js": 1055,
     "web/static/sandbox.js": 1192,
-    "web/static/shell.js": 8739
+    "web/static/shell.js": 8681
   }
 }
