@@ -197,7 +197,9 @@ A headless Node sidecar that behaves like a member's browser:
   dedicated admin **"Add an agent"** section (distinct from inviting a person)
   that captures **model + system prompt + reference docs** and stores them in a
   `bot_configs` table. The sidecar pulls its own config from `/api/bot-config`
-  and applies it — a **non-overridable safety/app-awareness preamble** is always
+  when it connects, and when a setting changes the space closes its connection so
+  that it reads them again (`internal/messenger/botconfig.go`). It then applies
+  them — a **non-overridable safety/app-awareness preamble** is always
   prepended, then the console-set persona, then the docs.
 - Still design, not built: **editing** an existing bot's config from the console;
   wrapping the config to the sidecar's key so the server can't read prompts/docs;

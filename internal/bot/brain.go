@@ -72,6 +72,9 @@ func (r *Runtime) loadConfig() {
 	var c botConfig
 	if err := r.get("/api/bot-config", &c); err != nil {
 		r.logf("loadConfig: %v", err)
+		if r.persona != "" {
+			return // what it was told last time, and not the defaults
+		}
 	}
 	// Precedence matches the Node runtime: console config, then the code-shipped
 	// builtin for this identity (e.g. Eleven's app guide), then env, then the
@@ -81,8 +84,9 @@ func (r *Runtime) loadConfig() {
 	r.model = providerFromEnv().resolveModel(firstOf(c.Model, os.Getenv(EnvModel)))
 	r.docs = firstOf(c.Docs, builtinDocs(name))
 	r.listen = firstOf(c.Listen, os.Getenv("LCHAT_LISTEN"), "mention")
-	// The admin's AI gate: construct or drop the model client here, so a flip
-	// lands on the next (re)connect with no sidecar restart. With r.ai nil the
+	// The admin's AI gate: construct or drop the model client here. A flip closes
+	// this connection (internal/messenger/botconfig.go), so it lands at once. What
+	// runs in the background holds on to the client it started with. With r.ai nil the
 	// deterministic command floor keeps answering, every model path stays
 	// silent, and declareKind (which runs right after this) re-badges honestly.
 	if r.AIKey != "" && (c.AIEnabled == nil || *c.AIEnabled) {

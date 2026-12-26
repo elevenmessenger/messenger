@@ -169,7 +169,8 @@ func (r *Runtime) execTask(persona string, t *TaskSpec) (taskResult, error) {
 }
 
 func (r *Runtime) execTaskOnce(persona string, t *TaskSpec, think bool) (res taskResult, stop string, err error) {
-	if r.ai == nil {
+	ai := r.ai
+	if ai == nil {
 		// Fail closed but not silent: a scheduled task that can never run is a
 		// misconfiguration the owner should see once per firing, in the log.
 		return res, "", fmt.Errorf("no model available (no provider key configured)")
@@ -197,7 +198,7 @@ func (r *Runtime) execTaskOnce(persona string, t *TaskSpec, think bool) (res tas
 
 	calls := 0
 	for {
-		resp, err := r.ai.create(anthRequest{
+		resp, err := ai.create(anthRequest{
 			Model:     model,
 			MaxTokens: 4096,
 			System:    system,

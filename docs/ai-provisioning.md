@@ -19,7 +19,7 @@ self-provisioning bug).
 
 The onboarding toggles are real gates — `bots_enabled` 403s new-agent creation
 (`internal/messenger/server.go`) and member-bot charters (`internal/messenger/memberbots.go`); `ai_enabled` is a
-genuine kill-switch the sidecar honors on every reconnect
+genuine kill-switch the sidecar honors at once, by reconnecting
 (`internal/bot/brain.go`, via `GET /api/bot-config`). But a freshly
 provisioned `<sqid>.11ch.at` space has **no sidecar and no model key**, so
 answering "yes, enable AI" produces nothing: Eleven never appears. The
@@ -36,7 +36,7 @@ Meanwhile most of the machinery already exists:
 - The storage meter (`internal/cloud/meter.go`) is a proven per-space measure → record →
   enforce loop keyed on the cloud ledger.
 - Per-bot model choice already ships (`bot_configs.model`, admin UI menu,
-  re-read on reconnect); charters carry a per-task override.
+  re-read on reconnect, which a change brings about); charters carry a per-task override.
 
 ## Decisions (Paul, 2026-07-14)
 
