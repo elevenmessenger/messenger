@@ -1,8 +1,9 @@
 // 🤖 deeplinks.js: what the address asked for when the chat page opened, and
 // going there. It all rides in the #fragment, so the server never sees it.
-import { session, activeId, appThreadView } from "/static/shellstate.js";
+import { session } from "/static/shellstate.js";
 import { verbs } from "/static/shellverbs.js";
 import { jumpToMessage } from "/static/searchui.js";
+import { notesInChat } from "/static/adminchat.js";
 import { noteInAddress, noteTapped } from "/static/adminnotes.js";
 import { closeAdmin, openAdmin } from "/static/adminway.js";
 
@@ -60,20 +61,17 @@ export function listenForTaps() {
   });
 }
 
-// 🤖 A tapped "What's new" notification: Admin's Chat view, where the notes
-// are, with the one it was about in it. The service worker tells a page that's
-// already open, or puts it in the address of a new one.
+// 🤖 A tapped "What's new" notification: Admin's chat, with the note it was about
+// in it. The service worker tells a page that's already open, or puts it in the
+// address of a new one.
 export async function openNotes(id) {
   const thread = verbs.isAdmin() && (await verbs.resolveAppThread("admin"));
   if (!thread) return;
   closeAdmin();
   noteTapped(id);
-  forgetTap();
-  appThreadView[thread] = "chat";
   await verbs.openInView(thread);
   document.getElementById("tt").classList.add("show-thread");
-  verbs.renderActiveSurfaces();
-  tappedThread = thread;
+  await notesInChat(thread);
 }
 
 export async function openInitialNotes() {
@@ -81,15 +79,4 @@ export async function openInitialNotes() {
   if (!id) return;
   history.replaceState(null, "", location.pathname + location.search);
   await openNotes(id);
-}
-
-// The tap chose the view for that visit only. Opened any other way, Admin
-// comes up on its settings, even when it's the chat already open.
-let tappedThread = null;
-export function forgetTap(opening) {
-  const id = tappedThread;
-  tappedThread = null;
-  if (!id) return;
-  delete appThreadView[id];
-  if (id === opening && id === activeId) verbs.openInView(id);
 }

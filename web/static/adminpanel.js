@@ -7,9 +7,8 @@
 // HOST-OWNED surface: instance settings are real server state, not thread
 // events, so everything reads and writes through the host bridge
 // (setSetupBridge in shell.js) — the app itself holds no tokens and no fetch
-// calls of its own. The one thing that DOES live in the thread's event log is
-// the update stream: release notes the app posts (admin.note), read in the
-// companion Chat view — see adminnotes.js.
+// calls of its own. What lives in the thread's event log is the updates, read in
+// Admin's chat (adminnotes.js, adminway.js).
 import { namespace, setupBridge } from "./apps.js";
 import { announceNew } from "./adminnotes.js";
 import { GONE } from "./admintopics.js";
@@ -152,14 +151,10 @@ export function render(state, el, ctx) {
   }
 
   // Post any release notes that shipped since the last visit into the Chat
-  // view (this thread's read-only stream) — see adminnotes.js. Admin's page
-  // (adminpage.js) draws this panel with no thread behind it.
+  // view (this thread's read-only stream) — see adminnotes.js.
   if (ctx.threadId) announceNew(ctx);
 
-  // 🤖 topic: which of the page's topics it belongs to (admintopics.js). The
-  // thread's own panel shows them all, one after another.
-  // Admin's page has pages of its own for most of them, and hands in own.
-  const has = (topic) => !(ctx.own || []).includes(topic);
+  // 🤖 topic: which of Admin's page's topics it belongs to (admintopics.js).
   const section = (title, topic) => {
     const s = document.createElement("div");
     s.className = N.cls("group");
@@ -168,7 +163,7 @@ export function render(state, el, ctx) {
     h.className = N.cls("eyebrow");
     h.textContent = title;
     s.appendChild(h);
-    if (has(topic)) root.appendChild(s);
+    root.appendChild(s);
     return s;
   };
   const statusLine = (parent) => {
@@ -234,12 +229,12 @@ export function render(state, el, ctx) {
   previewDesc.className = "admin-preview-desc";
   previewDesc.style.display = "none";
   preview.append(previewGlyph, previewPhoto, previewTitle, previewSub, previewDesc);
-  if (has("profile")) root.appendChild(preview);
+  root.appendChild(preview);
   const previewCaption = document.createElement("div");
   previewCaption.className = N.cls("preview-caption");
   previewCaption.dataset.topic = "profile";
   previewCaption.textContent = "What people see when you invite them";
-  if (has("profile")) root.appendChild(previewCaption);
+  root.appendChild(previewCaption);
 
   const paintPreview = (name, hasPhoto, alt) => {
     previewTitle.textContent = "You're invited to " + (name || "your space");
@@ -340,7 +335,7 @@ export function render(state, el, ctx) {
     }
   };
 
-  if (has("invites")) joinLinksSection(kit);
+  joinLinksSection(kit);
 
   // ---- Privacy: sealed branding (docs/no-plaintext.md) ------------------------
   // One switch: lock the space's name, description, photo, and admin contact
@@ -444,7 +439,7 @@ export function render(state, el, ctx) {
 
   levelsSection(kit);
 
-  if (has("reports")) reportsSection(kit);
+  reportsSection(kit);
 
   // ---- Updates ---------------------------------------------------------------
   const updSec = section("Updates", "server");

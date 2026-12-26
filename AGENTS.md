@@ -152,6 +152,11 @@ are called directly; don't reintroduce one-line wrappers.
 - 🤖 `internal/messenger/people.go` — the admin's list of people and
   `hasJoined`. A member who signed out everywhere has no device tokens, so never
   read "no devices" as "never joined" (`web/static/adminpeople.js` is the page's half).
+- 🤖 `internal/messenger/endsubs.go` — taking someone out of a paid level, or
+  deleting one, ends what they pay at Stripe: queued with the removal, retried
+  until it's gone. Every admin's `DELETE FROM user_tiers` goes with `queueSubs`.
+  Who is paying for a level is told to admins only (`levelpeople.go`), so the
+  question before removing somebody can say that it stops.
 - `internal/messenger/miniapps.go` — the mini-app server surface: scheduled "future messages"
   (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
   and per-thread encrypted state snapshots with optimistic versioning.
@@ -381,6 +386,9 @@ Frontend module layout:
   fragment).
 - `onboardingui.js` — one Eleven: the scripted setup/welcome conversations +
   the quick forms, bridging the flow engine into the chat app.
+- 🤖 `newspacekey.js` — "Start with a new key" (Admin → Server): forgets the
+  space's key, makes the new one at once, and puts the sealed name's key under it
+  (`sealedbranding.js`'s `spaceKey()` is the key as the server has it now).
 - 🤖 `owntoken.js` — moves a browser off the saved list's token onto one of its
   own, so signing out can't cancel the list's (server: `owntoken.go`; the why:
   `docs/accounts-and-recovery.md § Each browser has its own token`).
@@ -391,20 +399,26 @@ Frontend module layout:
   chat, or a part that's missing), and the check for a newer version. The waiting
   is inline in `web/pages/index.html`, for when no script arrived. Browser suite:
   `test/dropped.browser.mjs`.
+- 🤖 `invitebinds.js` — checking that somebody who joined is who was invited: the
+  key from each link made for them, kept in this browser, and the check. Browser
+  suite: `test/resent-invite.browser.mjs`.
 - 🤖 `removeperson.js` — removing or banning someone from their profile card or
   the ⋮ menu of a chat with them, in the words of Admin's People page
   (`adminwords.js`). Browser suite: `test/remove-person.browser.mjs`.
 - 🤖 `deeplinks.js` — what the address or a tapped notification asked for (a chat,
   a link to a message, a release note), and going there.
-- 🤖 `adminnotes.js` — release notes posted into Admin's Chat view: which, and only
-  once (rules pure, tested). The iPhone's half: `AdminNotes.swift`. Browser suite:
-  `test/admin-notes.browser.mjs`.
+- 🤖 `adminnotes.js` + `adminchat.js` — Admin's chat, which is updates only on the
+  web: which release notes are posted there, and only once (rules pure, tested),
+  and when. The lines about reports and requests to join, and its Settings button,
+  are in `adminway.js`. Browser suite: `test/admin-notes.browser.mjs`. In the
+  apps: `AdminNotes.swift` (the notes), `AdminChatLine.swift` (a line and its
+  button) and `AdminUpdates.swift` (writing the lines, if no browser has).
 - 🤖 `adminway.js` + `adminpage.js` — Admin as a page of its own over the chats, at
   `#admin` and `#admin/<topic>` (`admintopics.js`): the first is every way in and
   out, losing the role while it's open, and the frames only admins get; the second
-  is the page (lazy), showing `adminpanel.js` one topic at a time. Inside the
-  iPhone and Mac apps `openAdmin()` still opens the thread's panel. Browser suite:
-  `test/admin-page.browser.mjs`.
+  is the page (lazy), with a page of its own for each topic, below. Admin's own
+  chat still shows them all as one panel (`adminpanel.js`), and inside the iPhone
+  and Mac apps `openAdmin()` opens that. Browser suite: `test/admin-page.browser.mjs`.
 - 🤖 `adminoverview.js` + `adminpeoplepage.js` — two pages of Admin's own: what's
   waiting and who joined lately, and everyone in the space with a page each
   (`#admin/people/<id>`: make or undo an admin, remove, ban, cancel an invite).
@@ -420,7 +434,8 @@ Frontend module layout:
   each report (`#admin/reports/<id>`) and what admins have done
   (`#admin/reports/log`). Words in `adminreportwords.js` (pure, tested). A question
   is asked where the buttons were (`adminask.js`, People's too), and a half-written
-  warning outlasts a new report. Admin's own chat, and the iPhone and Mac apps,
+  warning outlasts a new report. A warning goes once, whatever fails after it
+  (`warnonce.js`, pure, tested). Admin's own chat, and the iPhone and Mac apps,
   still show `adminpanel-reports.js`. Browser suite: `test/admin-reports.browser.mjs`.
 - 🤖 `adminprofilepage.js` + `adminserverpage.js` — Admin's Name and photo (the
   contact, the invitation as it's written, sealing it all) and Server (updates, a
@@ -428,6 +443,19 @@ Frontend module layout:
   open). Words and rules in `adminspacewords.js` (pure, tested); what they read and
   save is in `settingsbridge.js`, split out of `shell.js` and used by the old panel
   and the setup conversation too. Browser suite: `test/admin-settings.browser.mjs`.
+- 🤖 `adminappspage.js` + `adminbotspage.js` — Admin's Apps and bots: what members
+  can use and make, the bots (`#admin/apps/bots`, `bot-<id>`, `new`) and the
+  installed apps (`installed`, `app-<name>`, `paste`). Words and addresses in
+  `adminappswords.js` (pure, tested); what they ask the server is in
+  `adminappsbridge.js`, where a bot's link is made in the browser. Admin's own
+  chat, and the iPhone and Mac apps, still show `adminpanel.js`'s sections.
+  Browser suite: `test/admin-apps.browser.mjs`.
+- 🤖 `adminlevelspage.js` — Admin's Access levels: the levels, a page for each
+  (`#admin/levels/level-<id>`, `members-<id>`, `price-<id>`), a new one, Stripe,
+  and the Donations and Contribute apps' own settings. Words and addresses in
+  `adminlevelwords.js` (pure, tested). `adminlevelsbridge.js` puts people in a
+  level and has its key wrapped to them, to someone this admin shares no chat
+  with too. Browser suite: `test/admin-levels.browser.mjs`.
 - 🤖 `sealedbranding.js` — the space's name, description, photo and contact, sealed
   or not (`docs/no-plaintext.md`), for everything that reads or changes them. Any
   admin can seal, unseal or change them, so each change starts from a fresh read
@@ -438,6 +466,9 @@ Frontend module layout:
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier
   list load/render, per-tier key unwrap, and member subscribe/cancel/resume/
   change/portal calls. The verbs newchat/groupactions use stay in the seam.
+  🤖 A level's key is handed on by whoever has it, also to someone they share no
+  chat with (`internal/messenger/levelkeys.go`; browser suite
+  `test/level-keys.browser.mjs`).
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
@@ -975,6 +1006,8 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  taps + Apple's accessibility audit in a simulator,
                                    #  an off-screen window on the Mac. LCHAT_SHOTS=<folder>
                                    #  keeps a picture of each.
+./tools/dev test adminbanner       # A tapped "What's new" or report banner on the iPhone, against two real
+                                   #  spaces with the same name (tools/admin-banner-spaces.mjs).
 ./tools/dev test macswitch         # The REAL Mac chat pane (NativeChatView) against a
                                    #  throwaway seeded server: fails if switching chats
                                    #  moves a revealed transcript (docs/performance.md

@@ -101,5 +101,5 @@ func (c *Client) SendEvent(threadID string, event map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return c.postJSON("/api/messages?token="+url.QueryEscape(c.Session.Token), body, nil)
+	return c.postJSON("/api/messages?"+TokenHere, body, nil)
 }

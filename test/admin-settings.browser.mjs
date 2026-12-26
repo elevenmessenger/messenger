@@ -66,6 +66,18 @@ const cases = {
     await told(page, "Saved.");
     assert.equal(config("group_name"), long);
   }),
+  "a description as long as its box takes, whatever it's written in": alone(async () => {
+    const { page } = await settings("profile"), long = "語".repeat(500);
+    await until("there", () => field(page, "Name").isVisible());
+    await field(page, "Name").fill("Harbour Choir");
+    await field(page, "Description").fill("");
+    await field(page, "Description").click();
+    await page.keyboard.insertText(long + "x");
+    assert.equal(await field(page, "Description").inputValue(), long, "and no more");
+    await button(page, "Save").click();
+    await told(page, "Saved.");
+    assert.equal(config("group_description"), long);
+  }),
   "what's being written isn't touched, and nor is what another admin changed": alone(async () => {
     const { page } = await settings("profile");
     await until("there", () => field(page, "Name").isVisible());
@@ -273,7 +285,7 @@ const cases = {
     await page.route("**/instance-key/reset", (r) => r.fulfill({ json: { ok: true } }));
     await button(page, "Start with a new key…").click();
     await button(page, "Start with a new key").click();
-    await until("told", () => focused(page), (t) => t === "Done. A new key will be made the next time someone opens this space.");
+    await until("told", () => focused(page), (t) => t === "Done. A new key has been made, and names will come back as people open Eleven.");
     await page.locator(".adminpage-up").click();
     await at(page, "Server");
     await load("#admin/server/something-else");

@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { PARTS, fetchFirst } from "../web/static/lazyparts.js";
+import { PARTS, fetchFiles, fetchFirst } from "../web/static/lazyparts.js";
 import { lazyFns } from "../web/static/lazymod.js";
 
 const STATIC = new URL("../web/static/", import.meta.url);
@@ -48,7 +48,7 @@ test("a file that didn't arrive is asked for again, and nothing is imported unti
   globalThis.fetch = async (url) => {
     asked.push(url);
     if (url.endsWith(broken)) throw new TypeError("offline");
-    return { ok: true, arrayBuffer: async () => {} };
+    return new Response("//");
   };
   const quiet = console.error;
   console.error = () => {};
@@ -68,4 +68,56 @@ test("a file that didn't arrive is asked for again, and nothing is imported unti
   } finally {
     console.error = quiet;
   }
+});
+
+test("the limit is on hearing nothing, not on the whole of it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = () => new Promise((r) => setImmediate(r));
+  const pass = async (ms) => { t.mock.timers.tick(ms); await settle(); };
+  const open = {}; // the files being sent, by name
+  globalThis.fetch = async (url, { signal }) => new Response(new ReadableStream({
+    start(c) {
+      const name = url.split("/").pop();
+      open[name] = c;
+      signal.addEventListener("abort", () => { open[name] = "let go"; c.error(signal.reason); });
+    },
+  }));
+  const start = () => {
+    const got = { state: "waiting" };
+    fetchFiles(["a.js", "b.js"], 20_000).then(() => (got.state = "here"), (e) => (got.state = e.message));
+    return got;
+  };
+  const piece = async (name) => { open[name].enqueue(new Uint8Array(1)); await settle(); };
+
+  // A piece every 19 seconds for over three minutes, all of it in one file.
+  let got = start();
+  await settle();
+  for (let i = 0; i < 10; i++) { await pass(19_000); await piece("a.js"); }
+  assert.equal(got.state, "waiting");
+  open["a.js"].close();
+  await pass(19_000);
+  assert.equal(got.state, "waiting", "the end of a file is something heard too");
+  await piece("b.js");
+  open["b.js"].close();
+  await settle();
+  assert.equal(got.state, "here");
+  await pass(60_000);
+
+  // One that stops half way, though the other is finished.
+  got = start();
+  await settle();
+  await piece("b.js");
+  open["a.js"].close();
+  await settle();
+  await pass(19_999);
+  assert.equal(got.state, "waiting");
+  await pass(1);
+  assert.match(got.state, /nothing heard/);
+  assert.equal(open["b.js"], "let go", "or asking again could wait on it");
+
+  // The other surfaces have no limit: their message would show this error.
+  got = { state: "waiting" };
+  fetchFiles(["c.js"]).then(() => (got.state = "here"), (e) => (got.state = e.message));
+  await pass(600_000);
+  assert.equal(got.state, "waiting");
 });

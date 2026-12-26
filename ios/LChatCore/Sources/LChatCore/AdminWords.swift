@@ -7,6 +7,8 @@ import Foundation
 public enum AdminWords {
     // BEGIN ADMIN_WORDS
     static let title = "Admin"
+    /// In Admin's chat, which is only updates.
+    public static let settings = "Settings"
     static let needs = "Needs you"
     static let clear = "Nothing’s waiting for you."
     static let search = "Search people"

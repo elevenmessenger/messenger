@@ -1,7 +1,7 @@
-// 🤖 adminnotes.js: release notes, posted into the Admin app's update stream.
-// The settings panel calls it on render (adminpanel.js), and a tapped "What's
-// new" notification asks for the note it was about (deeplinks.js). The iPhone
-// app does the same when its Chat view opens first (AdminNotes.swift).
+// 🤖 adminnotes.js: release notes, posted into Admin's chat: which ones, and only
+// once. On the web, adminchat.js decides when. In the iPhone and Mac apps, the
+// settings panel does it when it's drawn (adminpanel.js), and AdminNotes.swift
+// when the chat opens first.
 import { setupBridge } from "./apps.js";
 import { changelogParagraphs } from "./format.js";
 
@@ -14,13 +14,9 @@ import { changelogParagraphs } from "./format.js";
 // (records everything current, posts nothing) so a new admin isn't greeted by
 // the whole backlog — exactly the Announcer's first-tick behaviour.
 //
-// Runs once per thread per page load, when the app renders. The check needs
-// state AFTER the history fold, which is exactly when render() first fires.
-//
-// An emit on a closed socket returns false — and right after a reload the
-// Admin thread often renders BEFORE the WebSocket is up (it reopens as the
-// active thread during boot). An idle thread may never render again (no events
-// arrive to trigger one), so a failed send can't wait for the next render: it
+// Runs once per thread per page load. An emit on a closed socket returns false,
+// and right after a reload this often runs BEFORE the WebSocket is up. Nothing
+// may come along later to run it again, so a failed send can't wait for that: it
 // retries here, briefly, re-reading state each attempt. `posted` guards the
 // same pass re-sending an entry whose echo hasn't folded back yet.
 const announcedFor = new Set();
@@ -53,11 +49,24 @@ export function notesToPost(ids, { seen = [], skipped = [] } = {}, from = "") {
   return { baseline: [], post: ids.filter((id) => !seen.includes(id) || (wanted.includes(id) && skipped.includes(id))) };
 }
 
+// announceAgain looks even if it has before, for a chat whose state was read just
+// now (adminchat.js). True when there was nothing left to post: one that has just
+// been sent can still be lost, if the page is left in the same moment. isWaiting:
+// a notification was tapped, and its note may not be there yet.
+export const isWaiting = () => !!tapped;
+export async function announceAgain(ctx) {
+  const note = tapped;
+  announcedFor.delete(ctx.threadId);
+  const nothing = await announceNew(ctx);
+  if (nothing && tapped === note) tapped = "";
+  return !!nothing;
+}
+
 // One pass at a time, so two can't post the same note.
 export function announceNew(ctx) {
   if (announcedFor.has(ctx.threadId)) return last;
   announcedFor.add(ctx.threadId);
-  return (last = last.then(() => post(ctx)).catch(() => announcedFor.delete(ctx.threadId)));
+  return (last = last.then(() => post(ctx)).catch(() => { announcedFor.delete(ctx.threadId); }));
 }
 
 async function post(ctx) {
@@ -65,16 +74,16 @@ async function post(ctx) {
   if (!bridge || !bridge.changelog) return;
   const entries = (await bridge.changelog()).filter((e) => e.id); // oldest-first, [] on failure
   if (!entries.length) return;
-  let baselined = false;
   for (let attempt = 0; attempt < 15; attempt++) {
     if (attempt) await new Promise((r) => setTimeout(r, 2000));
     // getState() is undefined until the thread's FIRST event folds — and on a
     // brand-new Admin thread the baseline we're about to post IS that first
     // event, so guard the empty store.
     const todo = notesToPost(entries.map((e) => e.id), ctx.getState() || {}, tapped);
-    if (todo.baseline.length && !baselined) {
+    if (!attempt && !todo.baseline.length && !todo.post.length) return true;
+    if (todo.baseline.length && !posted.has(ctx.threadId)) {
       if (!(await ctx.emit({ type: "admin.baseline", ids: todo.baseline }))) continue;
-      baselined = true;
+      posted.add(ctx.threadId);
     }
     let unsent = false;
     for (const e of entries) {

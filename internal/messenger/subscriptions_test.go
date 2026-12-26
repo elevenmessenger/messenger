@@ -1,10 +1,13 @@
 package messenger
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -19,6 +22,11 @@ type fakePay struct {
 	resumed     []string
 	events      []SubEvent          // returned by the next ParseWebhook
 	subStates   map[string]SubEvent // SubState fixtures: extSub → current provider truth
+	mu          sync.Mutex
+	asked       []string        // "account sub" for each End
+	down        map[string]bool // subs End can't reach, or "all"
+	missing     map[string]bool // "account sub" Stripe has never heard of
+	account     string          // the one used now, "acct_now" if not set
 }
 
 func (f *fakePay) Configured() bool { return true }
@@ -27,6 +35,19 @@ func (f *fakePay) Checkout(context.Context, CheckoutReq) (string, error) {
 }
 func (f *fakePay) Cancel(_ context.Context, sub string) error {
 	f.cancelled = append(f.cancelled, sub)
+	return nil
+}
+func (f *fakePay) Account() string { return cmp.Or(f.account, "acct_now") }
+func (f *fakePay) End(_ context.Context, account, sub string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, account+" "+sub)
+	if f.down[sub] || f.down["all"] {
+		return errors.New("no answer")
+	}
+	if f.missing[account+" "+sub] {
+		return errNoSuchSub
+	}
 	return nil
 }
 func (f *fakePay) Resume(_ context.Context, sub string) error {

@@ -67,10 +67,22 @@ public struct AdminPages<Face: View>: View {
         }
         .readableColors()
         .navigationTitle(title)
-        .task { await model.load() }
+        .task {
+            await model.load()
+            await saw()
+            if model.state == .ready { await AdminUpdates.shared.prepare(model.store) }
+        }
         .onChange(of: scenePhase) { _, now in if now == .active { Task { await model.load() } } }
+        // What Admin's chat says is waiting has been seen when it's on screen.
+        .onReceive(model.store.$threads.map { $0.first(where: \.isAdminChat)?.unread == true }.removeDuplicates()) { unread in
+            if unread { Task { await saw() } }
+        }
         // Someone may have joined, left, or become an admin.
         .onReceive(model.store.$roster.dropFirst().removeDuplicates()) { _ in Task { await model.load() } }
+    }
+
+    private func saw() async {
+        if model.state == .ready { await AdminUpdates.shared.saw(place, in: model.store) }
     }
 
     @ViewBuilder private var page: some View {

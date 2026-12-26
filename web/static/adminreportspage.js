@@ -6,6 +6,7 @@ import { h } from "/static/dom.js";
 import { avatarFace, head, repaint, row, rows } from "/static/adminrows.js";
 import { asker } from "/static/adminask.js";
 import { LOAD, LOG } from "/static/admintopics.js";
+import { STOPS } from "/static/adminlevelwords.js";
 import * as W from "/static/adminwords.js";
 import * as R from "/static/adminreportwords.js";
 
@@ -77,13 +78,13 @@ export function reportPage({ bridge, reload, redraw }) {
       if (said !== true) return said || R.FAIL;
       did.set(r.id, [...(did.get(r.id) || []), { action, to }]);
     }
-    const as = deed ? action : did.get(r.id)?.at(-1).action || action;
-    const ok = await bridge.resolveReport(r.id, as);
+    // What it was closed as, which isn't always what was asked (peoplebridge.js).
+    const as = await bridge.resolveReport(r.id, deed ? action : did.get(r.id)?.at(-1).action || action);
     if (id === r.id) {
       drop();
       landing = true; // paint puts the focus on the line that says it's closed
     }
-    if (ok) {
+    if (as) {
       // It is closed, even if nothing can be read again just now.
       did.delete(r.id);
       drafts.delete(r.id);
@@ -116,7 +117,10 @@ export function reportPage({ bridge, reload, redraw }) {
   };
   const level = (r, levels) => {
     const which = h("select", { "aria-labelledby": "adminask" }, levels.map((l) => h("option", { value: l.id }, l.name)));
-    ask("level", { title: "Access level to remove", yes: "Remove level from " + r.reported_name, danger: true, field: which },
+    // Under the question, while the one chosen is one they pay for.
+    const pays = (l) => (l.paying || []).includes(r.reported_id), said = h("span", { role: "status" });
+    (which.onchange = () => { said.textContent = pays(levels.find((l) => l.id === which.value)) ? STOPS : ""; })();
+    ask("level", { title: "Access level to remove", body: levels.some(pays) && said, yes: "Remove level from " + r.reported_name, danger: true, field: which },
       act(r, "demoted", () => bridge.removeFromLevel(which.value, r.reported_id), which));
   };
 
@@ -124,7 +128,7 @@ export function reportPage({ bridge, reload, redraw }) {
     // Someone who has gone can't be warned or removed, and nobody does either
     // to themselves here.
     const them = !r.reported_gone && !data.all.some((p) => p.me && p.id === r.reported_id);
-    const levels = r.reported_gone ? [] : data.levels.filter((l) => l.members.includes(r.reported_id));
+    const levels = r.reported_gone ? [] : data.levels.filter((l) => l.members.includes(r.reported_id)), pays = W.paying(levels, r.reported_id);
     const asks = (key, title, sub, words, run) => row({ key, title, sub, danger: true, onclick: () => ask(key, words, run) });
     return [head(R.DO), rows([
       row({ key: "close", title: R.CLOSE, onclick: async () => {
@@ -136,8 +140,8 @@ export function reportPage({ bridge, reload, redraw }) {
       them && r.in_group && !isDone(r, "removed_thread") && asks("group", R.fromGroup(r.group_name), null, { body: `Remove ${r.reported_name} from ${r.group_name}?`, yes: R.fromGroup(r.group_name), danger: true },
         act(r, "removed_thread", () => bridge.removeFromThread(r.thread_id, r.reported_id))),
       levels.length > 0 && row({ key: "level", title: R.LEVEL, danger: true, onclick: () => level(r, levels) }),
-      them && asks("remove", W.REMOVE, W.REMOVE_SUB, W.ASK.remove(r.reported_name), act(r, "removed_space", removal(r, false))),
-      them && asks("ban", W.BAN, W.BAN_SUB, W.ASK.ban(r.reported_name), act(r, "banned", removal(r, true))),
+      them && asks("remove", W.REMOVE, W.REMOVE_SUB, W.ASK.remove(r.reported_name, pays), act(r, "removed_space", removal(r, false))),
+      them && asks("ban", W.BAN, W.BAN_SUB, W.ASK.ban(r.reported_name, pays), act(r, "banned", removal(r, true))),
     ].filter(Boolean))];
   };
 
@@ -202,11 +206,12 @@ export function logPage({ bridge }) {
     repaint(list, entries && entries.length > 0 && rows(entries.map((e) => row({ key: String(e.id), title: R.deedLine(e), sub: R.timeOf(e.ts) }))));
   };
   // read gets the latest, or the ones before the last it has. New ones go above
-  // what's already here, so someone reading further down keeps their place.
+  // what's already here, so someone reading further down keeps their place, and
+  // the older ones they've asked for still come.
   async function read(back) {
-    const mine = ++turn, button = back ? older : again;
-    const got = await bridge.audit(back ? entries.at(-1).id : 0);
-    if (mine !== turn || !on) return;
+    const mine = back ? 0 : ++turn, button = back ? older : again, last = back && entries.at(-1).id;
+    const got = await bridge.audit(last || 0);
+    if (!on || (back ? entries.at(-1).id !== last : mine !== turn)) return;
     if (!got) return paint(!entries || !!back);
     const pressed = document.activeElement === button;
     if (back) {

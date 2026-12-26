@@ -204,6 +204,10 @@ func TestBotBuildsMemberBot(t *testing.T) {
 	if len(members) != 2 {
 		t.Fatalf("dedicated thread members: %v", members)
 	}
+	waitFor(t, "first edition", func() bool { // posted after the alarm is set
+		msgs, _ := s.db.messagesAfter(c.Thread, 0, 10)
+		return len(msgs) > 0
+	})
 	msgs, err := s.db.messagesAfter(c.Thread, 0, 10)
 	if err != nil || len(msgs) != 1 {
 		t.Fatalf("first edition: %v (%d msgs)", err, len(msgs))

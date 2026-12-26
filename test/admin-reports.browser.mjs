@@ -3,7 +3,7 @@
 // what admins have done. Run it as admin-page.browser.mjs says, when those
 // pages, what the server says about reports, or adminask.js change.
 import assert from "node:assert/strict";
-import { at, browse, focused, hash, link, member, name, person, post, report, run, sleep, sql, until } from "./adminbrowser.mjs";
+import { at, browse, embedded, focused, hash, link, member, name, person, post, report, run, sleep, sql, until } from "./adminbrowser.mjs";
 
 const row = (page, words) => page.locator(".adminpage-main .adminrow:visible", { hasText: words });
 const button = (page, words) => page.locator(".adminpage-main button:visible", { hasText: words });
@@ -24,6 +24,12 @@ async function filed(reported, words, opts = {}) {
   await at(who.page, reported + ": spam");
   return { ...who, about, from, report: id };
 }
+
+// What's in their chat with an admin, and what was written down about warning them.
+const sent = (who) => db(`SELECT count(*) FROM messages WHERE thread_id IN (SELECT m.thread_id FROM thread_members m JOIN threads t ON t.id=m.thread_id WHERE t.kind='dm' AND m.user_id='${who.id}')`);
+const noted = (who) => db(`SELECT count(*) FROM audit_log WHERE action='member.warned' AND subject_id='${who.id}'`);
+const FAIL = "That couldn’t be done. Try again.", WARNED = "Closed by Aoife. A warning was sent.";
+const only = (method, act) => (r) => (r.request().method() === method ? act(r) : r.continue());
 
 const cases = {
   "the list, a report, and back": async () => {
@@ -78,32 +84,106 @@ const cases = {
     assert.equal(db(`SELECT count(*) FROM audit_log WHERE action='member.warned' AND subject_id='${who.about.id}'`), "1");
   },
   "when the warning went but the report couldn't be closed, it isn't sent twice": async () => {
-    const who = await filed("Pia Lund", "again"), { page, report: id } = who;
-    const warned = () => db(`SELECT count(*) FROM audit_log WHERE action='member.warned' AND subject_id='${who.about.id}'`);
+    const { page, about, report: id } = await filed("Pia Lund", "again");
     await page.route("**/resolve", (r) => r.abort());
     await button(page, "Send Pia Lund a warning…").click();
     await button(page, "Send the warning").click();
-    await until("told", () => focused(page), (t) => t === "That couldn’t be done. Try again.");
+    await until("told", () => focused(page), (t) => t === FAIL);
     assert.equal(outcome(id), "open");
     await page.unroute("**/resolve");
     await button(page, "Send Pia Lund a warning…").click();
     await button(page, "Send the warning").click();
-    await until("closed", () => focused(page), (t) => t === "Closed by Aoife. A warning was sent.");
-    assert.equal(warned(), "1");
+    await until("closed", () => focused(page), (t) => t === WARNED);
+    assert.deepEqual([sent(about), noted(about)], ["1", "1"]);
   },
   "a warning that couldn't be sent is still there": async () => {
-    const { page, report: id } = await filed("Remy Vale", "again"), box = page.locator(".adminask textarea");
-    await page.route("**/api/admin/warn", (r) => r.abort());
+    const { page, about, report: id } = await filed("Remy Vale", "again"), box = page.locator(".adminask textarea");
+    const problem = () => page.locator(".adminask-problem").innerText();
     await button(page, "Send Remy Vale a warning…").click();
     await box.fill("  ");
     await button(page, "Send the warning").click();
-    await until("an empty one isn't sent", () => page.locator(".adminask-problem").innerText(), (t) => t === "That couldn’t be done. Try again.");
+    await until("an empty one isn't sent", problem, (t) => t === FAIL);
     await box.fill("My own words.");
+    // Refused, and then a connection that drops before it gets there.
+    for (const no of [(r) => r.fulfill({ status: 403, json: { error: "conversation closed" } }), (r) => r.abort()]) {
+      await page.route("**/api/messages?*", only("POST", no));
+      await button(page, "Send the warning").click();
+      await until("asked, and not sent", () => button(page, "Send the warning").isEnabled());
+      assert.equal(await problem(), FAIL);
+      assert.equal(await box.inputValue(), "My own words.");
+      assert.deepEqual([outcome(id), sent(about), noted(about)], ["open", "0", "0"]);
+      await page.unroute("**/api/messages?*");
+    }
     await button(page, "Send the warning").click();
-    await until("asked, and refused", () => button(page, "Send the warning").isEnabled());
-    assert.equal(await page.locator(".adminask-problem").innerText(), "That couldn’t be done. Try again.");
-    assert.equal(await box.inputValue(), "My own words.");
-    assert.equal(outcome(id), "open");
+    await until("closed", () => focused(page), (t) => t === WARNED);
+    assert.deepEqual([sent(about), noted(about)], ["1", "1"]);
+  },
+  "a warning that went, but wasn't written down, isn't sent twice": async () => {
+    const { page, load, about, report: id } = await filed("Sol Kerr", "again"), box = page.locator(".adminask textarea");
+    const again = async (words) => {
+      await button(page, "Send Sol Kerr a warning…").click();
+      await box.fill(words);
+      await button(page, "Send the warning").click();
+    };
+    await page.route("**/api/admin/warn", (r) => r.abort());
+    await again("The first words.");
+    await until("told", () => page.locator(".adminask-problem").innerText(), (t) => t === FAIL);
+    assert.deepEqual([outcome(id), sent(about), noted(about)], ["open", "1", "0"]);
+    // Pressed again as it is, after a look elsewhere, and after a reload.
+    await button(page, "Send the warning").click();
+    await link(page, "Server").click();
+    await page.goBack();
+    await at(page, "Sol Kerr: spam");
+    await again("Other words.");
+    await until("told again", () => page.locator(".adminask-problem").innerText(), (t) => t === FAIL);
+    await load("#admin/reports/" + id);
+    await at(page, "Sol Kerr: spam"); // open before the route is lifted: a request still held when it goes may never be answered
+    await page.unroute("**/api/admin/warn");
+    await again("Other words still.");
+    await until("closed", () => focused(page), (t) => t === WARNED);
+    assert.deepEqual([outcome(id), sent(about), noted(about)], ["resolved warned", "1", "1"]);
+  },
+  "a warning nobody can say went, until the chat is read": async () => {
+    const { page, about } = await filed("Tam Oake", "again"), problem = page.locator(".adminask-problem");
+    await page.route("**/api/messages?*", only("POST", async (r) => { await r.fetch(); await r.abort(); })); // it got there, and the answer didn't get back
+    await button(page, "Send Tam Oake a warning…").click();
+    await button(page, "Send the warning").click();
+    await until("told", () => problem.innerText(), (t) => t === FAIL);
+    assert.deepEqual([sent(about), noted(about)], ["1", "0"]);
+    await page.unroute("**/api/messages?*");
+    await button(page, "Send the warning").click();
+    await until("closed", () => focused(page), (t) => t === WARNED);
+    assert.deepEqual([sent(about), noted(about)], ["1", "1"]);
+  },
+  "closed with nothing needed, after a warning that went": async () => {
+    const { page, about, report: id } = await filed("Una Sharp", "again");
+    await page.route("**/api/admin/warn", (r) => r.abort());
+    await button(page, "Send Una Sharp a warning…").click();
+    await button(page, "Send the warning").click();
+    await until("told", () => page.locator(".adminask-problem").innerText(), (t) => t === FAIL);
+    await button(page, "Cancel").click();
+    await page.unroute("**/api/admin/warn");
+    await button(page, "Close, nothing needed").click();
+    await until("closed", () => focused(page), (t) => t === WARNED);
+    assert.deepEqual([outcome(id), sent(about), noted(about)], ["resolved warned", "1", "1"]);
+  },
+  "the panel in Admin's chat and the apps doesn't send twice either": async () => {
+    const who = await filed("Val Orr", "again"), { about, report: id } = who;
+    // It hears nothing new: the other cases' reports would have it drawn again.
+    await who.ctx.routeWebSocket(/./, () => {});
+    const page = await embedded(who, "#admin/reports");
+    const box = page.locator(".admin-report", { hasText: "Val Orr" }), send = box.getByText("Send warning to Val Orr");
+    await box.getByText("Warn…").click();
+    for (const [blocked, notes] of [["**/api/admin/warn", "0"], ["**/resolve", "1"]]) {
+      await page.route(blocked, (r) => r.abort());
+      await send.click();
+      await until("asked", () => send.isEnabled());
+      assert.deepEqual([outcome(id), sent(about), noted(about)], ["open", "1", notes]);
+      await page.unroute(blocked);
+    }
+    await send.click();
+    await until("closed", () => outcome(id), (o) => o === "resolved warned");
+    assert.deepEqual([sent(about), noted(about)], ["1", "1"]);
   },
   "out of the chat it's about": async () => {
     const { page, about, thread, report: id } = await filed("Tove Reid", "again");
@@ -122,9 +202,18 @@ const cases = {
     const who = await filed("Uma Frost", "again"), { page, about, report: id } = who;
     assert.equal(await button(page, "Remove an access level…").count(), 0, "they have none");
     for (const [t, n] of [["lvl-a", "Altos"], ["lvl-b", "Basses"]]) sql(`INSERT INTO tiers(id,name,created_at) VALUES('${t}','${n}',1); INSERT INTO user_tiers(tier_id,user_id,created_at) VALUES('${t}','${about.id}',1);`);
+    // They pay for one of the two, as the server says it to an admin.
+    await page.route("**/api/tiers?**", async (r) => {
+      const res = await r.fetch(), got = await res.json();
+      for (const t of got.tiers) if (t.id === "lvl-a") t.paying = [about.id];
+      await r.fulfill({ response: res, json: got });
+    });
     await who.load("#admin/reports/" + id);
     await button(page, "Remove an access level…").click();
+    const said = () => page.locator(".adminask").innerText().then((t) => t.includes("Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically."));
+    assert.ok(await said());
     await page.locator(".adminask select").selectOption({ label: "Basses" });
+    assert.ok(!(await said()), "only for the one they pay for");
     await button(page, "Remove level from Uma Frost").click();
     await until("closed", () => focused(page), (t) => t === "Closed by Aoife. An access level was removed.");
     assert.equal(outcome(id), "resolved demoted");
@@ -135,9 +224,14 @@ const cases = {
       ["Vera Holt", "Remove from the space", /^Remove Vera Holt from this space\?/, "Closed by Aoife. They were removed from the space.", "resolved removed_space"],
       ["Wim Stark", "Remove and ban", /^Remove and ban Wim Stark\?/, "Closed by Aoife. They were banned.", "resolved banned"],
     ]) {
-      const { page, about, report: id } = await filed(called, "again");
+      const who = await filed(called, "again"), { page, about, report: id } = who;
       await button(page, press).click();
-      await until("the question", () => focused(page), (t) => question.test(t));
+      await until("the question", () => focused(page), (t) => question.test(t) && !t.includes("payments"));
+      await button(page, "Cancel").click();
+      sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-${id}','Reeds',1); INSERT INTO user_tiers(tier_id,user_id,created_at,status,ext_sub) VALUES('lvl-${id}','${about.id}',1,'active','sub_${id}');`);
+      await who.load("#admin/reports/" + id);
+      await button(page, press).click();
+      await until("the question", () => focused(page), (t) => question.test(t) && t.includes("Their payments for access levels stop straight away."));
       await button(page, press).click();
       await until("closed", () => focused(page), (t) => t === line);
       assert.equal(outcome(id), action);
@@ -192,6 +286,7 @@ const cases = {
       if (action === "demoted") {
         sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-f','Tenors',1); INSERT INTO user_tiers(tier_id,user_id,created_at) VALUES('lvl-f','${about.id}',1);`);
         await who.load("#admin/reports/" + id);
+        await at(page, called + ": spam");
       }
       await page.route("**/resolve", (r) => r.abort());
       await button(page, press).click();
@@ -213,6 +308,7 @@ const cases = {
     const who = await filed("Gil Hart", "again"), { page, about, report: id } = who, held = () => db(`SELECT count(*) FROM user_tiers WHERE user_id='${about.id}'`);
     for (const n of ["Reds", "Blues"]) sql(`INSERT INTO tiers(id,name,created_at) VALUES('lvl-${n}','${n}',1); INSERT INTO user_tiers(tier_id,user_id,created_at) VALUES('lvl-${n}','${about.id}',1);`);
     await who.load("#admin/reports/" + id);
+    await at(page, "Gil Hart: spam");
     await page.route("**/resolve", (r) => r.abort());
     const off = async (n) => {
       await button(page, "Remove an access level…").click();
@@ -266,7 +362,7 @@ const cases = {
     await until("out", lit, (l) => !l);
   },
   "what admins have done": async () => {
-    const { page, id, about, load } = await filed("Cleo Vance", "again");
+    const who = await filed("Cleo Vance", "again"), { page, id, about, load } = who;
     await page.locator(".adminpage-up").click();
     await row(page, "What admins have done").click();
     await at(page, "What admins have done");
@@ -280,6 +376,13 @@ const cases = {
     // A page of them, and any the other cases have just added.
     const first = await page.locator(".adminpage-main .adminrow:visible").count();
     assert.ok(first >= 100 && first < 120, String(first));
+    // Something else happens while they're on their way.
+    let sent = false;
+    await page.route(/api\/admin\/audit\?before=/, async (r) => {
+      const answer = await r.fetch().catch(() => null);
+      if (!sent) { sent = true; await report(who, "meanwhile"); await sleep(1500); }
+      await (answer ? r.fulfill({ response: answer }) : r.abort()).catch(() => {});
+    });
     await button(page, "Show older").focus();
     await page.keyboard.press("Enter");
     await until("more", () => page.locator(".adminpage-main .adminrow:visible").count(), (n) => n > 130);

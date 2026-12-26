@@ -58,9 +58,12 @@ ops — the operator command surface
                                         there, its pause, the drill, per-space push tokens
                                         (configure/creation/drill/backfill: own terminal)
   ./deploy/ops spaceinvite <status|configure|mint> [Name] [--days N] [--rotate]
-  ./deploy/ops homesupport <status|configure|account <code>> [--rotate]
                                         space invites: links that let a brand-new person
                                         create a space (configure/mint: own terminal)
+  ./deploy/ops spaceadmin link <host> [--apply]
+                                        a space with no admin: a link that makes someone already
+                                        in it one (dry run until --apply; own terminal)
+  ./deploy/ops homesupport <status|configure|account <code>> [--rotate]
   ./deploy/ops admin   <status|setup|link <email>> [--operators "…"] [--reply-to addr] [--apply]
                                         the operators' site: set it up (dry run until --apply), and
                                         make a link that sets up a device (own terminal)
@@ -118,6 +121,7 @@ case "$verb" in
   homepush) exec "$here/ops-homepush.sh" "$@" ;;
   cloud)   exec "$here/ops-cloud.sh"   "$@" ;;
   spaceinvite) exec "$here/ops-spaceinvite.sh" "$@" ;;
+  spaceadmin) exec "$here/ops-spaceadmin.sh" "$@" ;;
   homesupport) exec "$here/ops-homesupport.sh" "$@" ;;
   admin)   exec "$here/ops-admin.sh"   "$@" ;;
   drain)   exec "$here/ops-drain.sh"   "$@" ;;

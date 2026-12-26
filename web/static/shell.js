@@ -24,7 +24,6 @@ import {
   randomSecret,
   deriveInvite,
   bindMac,
-  verifyBindMac,
 } from "/static/crypto.js";
 import {
   shouldSend,
@@ -153,6 +152,7 @@ import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, feedLanding, scrollToMessage, repaintMentionsOf, activeThreadPane, threadListCount, openThreadList, MAX_CONVERT_IDS } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
+import { rememberInviteBindKey, verifyInviteBindings } from "/static/invitebinds.js";
 import { INVITER_HINT_KEY, readInviterHint, inviterHintTarget } from "/static/invitehint.js";
 import { updateRenameBanner } from "/static/renamebanner.js";
 import { existingDM, pickerApps, editGroup, showMembers, viewProfile, confirmRemoveFromSpace, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup, showNewChat, showMembership, showDiscover, showApps, createThread } from "/static/lazysurfaces.js";
@@ -161,9 +161,9 @@ import { loadTiers, applyTiers, setTierShown, subscribeToLevel, cancelLevelSub, 
 import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, maybeStartWelcome, openSetupQuickForm } from "/static/onboardingui.js";
 import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
-import { initialThreadId, openInitialMessageLink, openInitialNotes, forgetTap, listenForTaps } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
+import { initialThreadId, openInitialMessageLink, openInitialNotes, listenForTaps } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
 import { checkForUpdate, hasUnsentDraft, openLater, startAgain, started, orLater, fetchMissing } from "/static/comeback.js"; // after a dropped connection, or for a newer version
-import { openAdmin, closeAdmin, startAdmin, adminFrame, adminRoleChecked, readingReports, stillWaiting } from "/static/adminway.js"; // Admin: the page, and the frames only admins get
+import { openAdmin, closeAdmin, startAdmin, adminFrame, adminChatOpened, adminRoleChecked, lineRead, openFromLine, paintSettingsButton, stillWaiting } from "/static/adminway.js"; // Admin: the page, and the frames only admins get
 import { wireMediaView, openMediaView, closeMediaView, mediaInvalidate, mediaModerationChanged } from "/static/mediaview.js"; // Media/Links/Docs overlay
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
@@ -175,7 +175,7 @@ import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportShe
 import { parseInviteFragment, buildInviteLink, parseInviteLink } from "/static/invite.js";
 import { joinLinksBridge } from "/static/joinlinksbridge.js";
 import { settingsBridge } from "/static/settingsbridge.js";
-import { brandingPhotoURL, brandingSealed, onBrandingName, readBranding, saveBranding, saveBrandingPhoto, sealBranding, unsealBranding } from "/static/sealedbranding.js"; // the space's name and photo, sealed or not
+import { brandingPhotoURL, brandingSealed, onBrandingName, readBranding, saveBranding, saveBrandingPhoto, sealBranding, spaceKey, unsealBranding } from "/static/sealedbranding.js"; // the space's name and photo, sealed or not
 import { adminAuth, peopleBridge, people, meet, removeFromSpace, banFromSpace } from "/static/peoplebridge.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
@@ -230,7 +230,7 @@ Object.assign(verbs, {
   loadTiers, setNickname, syncThreadKeysToSW,
   inviteSomeone, resolveAppThread, markThreadRead, billingDate, levelPrice, inviteAllowed,
   decryptRosterLabels, openThreadById, seedAppState, welcomePending, isAdmin,
-  removeFromSpace, banFromSpace, loadRoster,
+  removeFromSpace, banFromSpace, loadRoster, setupInstanceKey, onInstanceKeyReady,
   cacheTiersRaw, existingDM, createThread,
   manageGroupApps, openSpaceApp, openInView, openAdmin, closeAdmin,
 });
@@ -351,6 +351,7 @@ const CHIP_RUNNERS = {
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
   open_thread: (a) => (openThreadById(a.thread), null),
+  open_admin: (a) => openFromLine(a.topic),
   // Open a bot-created view in this chat (docs/views.md): pins the view's
   // panel above the feed from state already folded here. Returns the in-place
   // line when the view isn't in the fold (yet) — never throws.
@@ -1695,7 +1696,7 @@ async function applyRoster(r) {
   setCurrentUser(myUserId, session.name || "New member"); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
   applyInviterNameHint();
-  verifyInviteBindings(); // KT: check any invitees we hold bind keys for (#573)
+  checkInvitees(); // KT: check any invitees we hold bind keys for (#573)
 }
 
 // The joiner's first paint (#1436): their invite's sealed payload carried the
@@ -1718,74 +1719,15 @@ function applyInviterNameHint() {
   if (e) e.label = t.name;
 }
 
-// ---- key transparency: verify-before-wrap (advisory, #573) ----------------
-// The inviter is the one member who holds T for a joiner, so only they can
-// check the bind-MAC. We stash each invitee's bind key at invite time, and
-// once they've joined + published a key, confirm the roster key is the one
-// THEY published — not a substitute the server slipped in. Advisory by design
-// (Paul's call): a mismatch records an integrity alert (raising the banner),
-// never blocks a wrap. A verified binding is dropped (the key can't change —
-// setUserPublicKey never overwrites it). Absence of a bind-MAC (a pre-KT
-// member) is "unverified", not an alarm.
-// Only 1:1 single-use invites (inviteSomeone) stash a bind key: their T is
-// known to exactly the inviter + joiner, so the MAC is unforgeable. Reusable
-// admin/cohort invites share T among every link holder, so their bind-MAC
-// proves nothing — NEVER call rememberInviteBindKey for those.
-const INVITE_BINDS_KEY = "lchat_invite_binds";
-const INVITE_BINDS_MAX = 500;
-let bindUnverifiedCount = 0; // invited members keyed WITHOUT a MAC (rollout / downgrade); shown in /integrity
-function loadInviteBinds() {
-  try {
-    return JSON.parse(localStorage.getItem(INVITE_BINDS_KEY) || "{}") || {};
-  } catch {
-    return {};
-  }
-}
-function rememberInviteBindKey(uid, bindKey) {
-  if (!uid || !bindKey) return;
-  const m = loadInviteBinds();
-  m[uid] = bindKey;
-  localStorage.setItem(INVITE_BINDS_KEY, JSON.stringify(m));
-}
-async function verifyInviteBindings() {
-  const m = loadInviteBinds();
-  const uids = Object.keys(m);
-  if (!uids.length) return;
-  let unverified = 0;
-  const next = {}; // rebuilt so members who've LEFT the roster are pruned (bounded growth)
-  for (const uid of uids) {
-    const e = roster.find((x) => x.user_id === uid);
-    if (!e) continue; // member gone (removed) — drop the stale stash
-    // Keep the bind key as long as the member is present and re-verify on EVERY
-    // roster load, NOT once: a compromised server can substitute the key at any
-    // later wrap (a new group, a tier re-key), so a one-shot check would miss it.
-    next[uid] = m[uid];
-    if (!e.public_key) continue; // hasn't published a key yet — check next time
-    if (!e.bind_mac) {
-      // Keyed but no MAC. Benign during rollout (a pre-KT joiner), but for
-      // someone WE invited post-rollout it's a possible downgrade — surface it
-      // in /integrity (advisory), don't banner (rollout would be too noisy).
-      unverified++;
-      continue;
-    }
-    let ok = false;
-    try {
-      ok = await verifyBindMac(m[uid], e.public_key, e.bind_mac);
-    } catch {
-      continue;
-    }
-    if (!ok) {
-      integrity.recordAlert("key-substitution", uid);
-      renderIntegrityBanner();
-    }
-  }
-  // Hard backstop on growth (object keeps insertion order → drop the oldest).
-  const keep = Object.keys(next);
-  if (keep.length > INVITE_BINDS_MAX) {
-    for (const k of keep.slice(0, keep.length - INVITE_BINDS_MAX)) delete next[k];
-  }
-  bindUnverifiedCount = unverified;
-  localStorage.setItem(INVITE_BINDS_KEY, JSON.stringify(next));
+// Checks who we invited (invitebinds.js, #573). bindUnverifiedCount: invited
+// members keyed WITHOUT a MAC (rollout / downgrade); shown in /integrity.
+let bindUnverifiedCount = 0;
+async function checkInvitees() {
+  const unverified = await verifyInviteBindings(roster, async (uid, key, ok) => {
+    await integrity.keyChecked(uid, key, ok);
+    if (!ok) renderIntegrityBanner();
+  });
+  if (unverified !== null) bindUnverifiedCount = unverified;
 }
 
 // People's display names arrive encrypted under the instance key (label_blob).
@@ -2251,10 +2193,10 @@ async function applyThreads(r) {
         // sent it, or replying elsewhere means you read it), and app events
         // only light it if the app says so. A silent app event neither lights
         // nor clears — an earlier lit dot stays lit, matching the live path.
-        // 🤖 Admin's line about a report is written by whichever of its admin's
-        // browsers is open, so there "your own" still counts as unread.
-        if (t.id !== activeId && !stillWaiting(t.id)) {
-          if ((t.last_at || 0) <= readMarks[t.id] || (ownMessage(payload, myUserId, session.name) && payload.type !== "admin.report")) {
+        // 🤖 Admin's lines about reports and requests are written by whichever of
+        // its admin's browsers is open, so there "your own" still counts as unread.
+        if (t.id !== activeId && !stillWaiting(t.id, payload.type)) {
+          if ((t.last_at || 0) <= readMarks[t.id] || (ownMessage(payload, myUserId, session.name) && !/^admin\.(report|ask)$/.test(payload.type))) {
             unread[t.id] = false;
           } else if (payload.type === "reaction" || payload.type === "threadconvert") {
             // Someone reacting, or tidying a chain into a thread, never lights
@@ -3688,6 +3630,7 @@ function paintViewToggle(id) {
   const menuWrap = document.getElementById("thread-menu-wrap");
   let toggle = document.getElementById("view-toggle");
   const owner = threadApp[id];
+  paintSettingsButton(id);
   // Only a companion app-thread has more than one view to switch between; a
   // takeover app (no chatMessage) owns the whole surface, and a chat-only app
   // (the setup conversation) has just its chat — neither gets a toggle.
@@ -3858,7 +3801,6 @@ function refreshGroupAppsUI(id) {
 }
 
 async function openThread(id) {
-  forgetTap(id);
   closeAdmin(); // going to a chat leaves Admin, if it's open
   closeMediaView(); // navigating threads dismisses any open Media/Links/Docs overlay (no-op if none is open)
   // The space thread has no chat surface — a stray navigation to it (an old
@@ -3911,6 +3853,8 @@ async function openThread(id) {
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
   span.phase("chrome");
+
+  adminChatOpened(id);
 
   // A personal app-thread (chat or interface view) or a chat-app thread renders
   // full-pane (no original feed / composer). An app-thread defaults to its chat
@@ -4539,7 +4483,7 @@ async function completeOAuthReturn() {
     }
     if (pend && pend.billing) {
       sessionStorage.removeItem("lchat_oauth");
-      let text;
+      let text, ok = false;
       if (pend.error || !pend.billingAccount) {
         text = "Stripe connection cancelled.";
       } else {
@@ -4549,14 +4493,14 @@ async function completeOAuthReturn() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ token: session.token, account: pend.billingAccount }),
           });
-          text = r.ok
+          text = (ok = r.ok)
             ? "Stripe account connected — you can price your levels now."
             : `Couldn't save the Stripe account (${(await r.json().catch(() => ({}))).error || r.status}).`;
         } catch {
           text = "Couldn't save the Stripe account — try again.";
         }
       }
-      window.dispatchEvent(new CustomEvent("lchat:billing-changed", { detail: { text } }));
+      window.dispatchEvent(new CustomEvent("lchat:billing-changed", { detail: { text, ok } }));
       return;
     }
   }
@@ -5947,45 +5891,9 @@ setSetupBridge({
       return false;
     }
   },
-  ...peopleBridge, // peoplebridge.js: people, reports, the audit log
+  ...peopleBridge, // peoplebridge.js: people, reports, warnings, the audit log
   ...joinLinksBridge({ adminAuth, loadThreads, people }), // joinlinksbridge.js
   ...settingsBridge, // settingsbridge.js: the space's settings
-  resolveReport: async (id, action) => {
-    try {
-      const r = await fetch(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, {
-        method: "POST",
-        headers: adminAuth(),
-        body: JSON.stringify({ action }),
-      });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
-  // Warn: the words travel as an ordinary E2EE DM from THIS admin with a
-  // `warn` flag inside the ciphertext; the server records only that the rung
-  // was used (the audit entry) — never what was said.
-  warnUser: async (uid, text, reportId) => {
-    try {
-      meet(uid);
-      const dm = existingDM(uid);
-      const tid = dm ? dm.id : await createThread([uid], { group: false });
-      if (!threadKeys[tid]) await loadThreads();
-      const key = threadKeys[tid];
-      if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
-      const payload = { name: session.name || "", uid: myUserId, ts: Date.now(), text, warn: true };
-      const blob = await encrypt(key, payload);
-      ws.send(JSON.stringify({ type: "msg", thread_id: tid, blob }));
-      const r = await fetch("/api/admin/warn", {
-        method: "POST",
-        headers: adminAuth(),
-        body: JSON.stringify({ user_id: uid, report_id: reportId || "" }),
-      });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
   removeFromThread: async (threadId, uid) => {
     try {
       const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/remove`, {
@@ -6780,6 +6688,8 @@ function foldAppEventBubble(threadId, ownerApp, event, meta) {
   const line = owner && owner.chatMessage ? owner.chatMessage(event) : null;
   const text = typeof line === "string" ? line : line && line.text;
   if (!text) return;
+  // Posted by two of somebody's browsers at once: the first is enough.
+  if (line.once && ((appStateFor(threadId, "chat") || {}).msgs || []).some((m) => m.text === text && m.uid === "app:" + ownerApp)) return;
   foldHostEvent(
     threadId,
     "chat",
@@ -6790,6 +6700,7 @@ function foldAppEventBubble(threadId, ownerApp, event, meta) {
       uid: "app:" + ownerApp,
       ts: event.ts || (meta && meta.ts) || Date.now(),
       action: typeof line === "object" && !!line.action,
+      actions: line.actions,
     },
     meta,
   );
@@ -6922,7 +6833,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     renderMiniApp(id, "chat", pane); // Chat view
     if (iface) {
       iface.textContent = "";
-      renderMiniApp(id, ownerApp, iface); // Interface view
+      if (!appChatOnly(ownerApp)) renderMiniApp(id, ownerApp, iface); // Interface view
     }
     applyAppThreadView(id);
     if (span) span.phase("render");
@@ -7276,13 +7187,13 @@ function connectWS() {
       // claimed member). The inviter shares the joiner's pending DM, so their
       // roster includes the joiner and the grant flows; an unseen/forged nudge
       // is simply ignored (the joiner re-nudges until a holder who sees them is
-      // online).
+      // online). The key is read again first: this page's may be the old one.
       if (instanceKeyB64 && msg.user_id) {
         try {
-          await loadRoster();
+          const [now] = await Promise.all([spaceKey(), loadRoster()]);
           const target = roster.find((e) => e.user_id === msg.user_id && e.public_key);
-          if (target) {
-            const wrapped = await wrapThreadKey(instanceKeyB64, target.public_key);
+          if (target && now) {
+            const wrapped = await wrapThreadKey(now.b64, target.public_key);
             await fetch("/api/instance-key", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -7296,34 +7207,18 @@ function connectWS() {
     }
     if (msg.type === "instance_key_granted") {
       // A holder just wrapped the instance key to us. Pick it up live (fetch +
-      // unwrap) so an open tab recovers names + photos — and publishes our own
-      // name — without waiting for a reload.
-      if (!instanceKey) {
+      // unwrap) so an open tab recovers names + photos, and publishes our own
+      // name, without a reload. The same when an admin has started a new one.
+      if (!instanceKey || (await spaceKey().catch(() => null))?.b64 !== instanceKeyB64) {
         await setupInstanceKey();
         await onInstanceKeyReady();
       }
       return;
     }
     if (msg.type === "tier_key_nudge") {
-      // A member of an access level we hold the key for needs their copy. Same
-      // rule as the instance-key nudge: never wrap to a key from a raw frame —
-      // refresh, then wrap only to the PUBLISHED key of a current level member.
-      const b64 = tierKeyB64[msg.tier_id];
-      if (b64 && msg.user_id) {
-        try {
-          await Promise.all([loadRoster(), loadTiers()]);
-          const target = roster.find((e) => e.user_id === msg.user_id && e.public_key);
-          const level = tiers.find((t) => t.id === msg.tier_id);
-          if (target && level && (level.members || []).includes(target.user_id)) {
-            const wrapped = await wrapThreadKey(b64, target.public_key);
-            await fetch(`/api/tiers/${encodeURIComponent(msg.tier_id)}/keys`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ token: session.token, grants: [{ user_id: target.user_id, wrapped }] }),
-            });
-          }
-        } catch {}
-      }
+      // Someone in a level needs its key. Never wrap to a key from a raw frame:
+      // read the levels again, which hands ours to every member without one.
+      if (tierKeyB64[msg.tier_id]) await loadTiers();
       return;
     }
     if (msg.type === "tier_key_granted" || msg.type === "tiers_changed") {
@@ -7667,7 +7562,7 @@ function connectWS() {
       const at = threads.find((x) => x.id === tid);
       if (at) at.last_at = msg.created_at || Math.floor(Date.now() / 1000);
       // Watching the app live counts as reading — advance the synced watermark.
-      if ((tid === activeId && document.hasFocus()) || readingReports(tid)) markThreadRead(tid);
+      if ((tid === activeId && document.hasFocus()) || lineRead(tid, payload.type)) markThreadRead(tid);
       renderThreadList();
       return;
     }
@@ -7839,7 +7734,7 @@ async function resendInvite(threadId) {
   const other = (t.members || []).find((uid) => uid !== myUserId);
   const name = publishedLabel(other); // rides in the link they open — never my private name for them
   const T = randomSecret();
-  const { id, wrapKey, claimHash } = await deriveInvite(T);
+  const { id, wrapKey, claimHash, bindKey } = await deriveInvite(T);
   // Same inviter-name hint as inviteSomeone (#1436) — a resent link's joiner
   // deserves the same first paint.
   const me = roster.find((e) => e.user_id === myUserId);
@@ -7853,6 +7748,7 @@ async function resendInvite(threadId) {
     })
   ).json();
   if (!r.ok) throw new Error("resend failed");
+  rememberInviteBindKey(other, bindKey); // beside the last link's, which still works
   inviteLinks[threadId] = inviteLink(name, T);
   return inviteLinks[threadId];
 }

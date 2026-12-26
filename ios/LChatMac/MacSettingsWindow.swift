@@ -37,6 +37,13 @@ final class MacSettingsRoute: ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
         open()
     }
+
+    /// The button on a line in Admin's chat.
+    func press(_ url: URL, in space: SavedInstance?) -> OpenURLAction.Result {
+        guard let place = AdminChatLine.place(from: url), let space else { return .systemAction }
+        show(.space(space.id), at: place)
+        return .handled
+    }
 }
 
 struct MacSettingsOpener: ViewModifier {

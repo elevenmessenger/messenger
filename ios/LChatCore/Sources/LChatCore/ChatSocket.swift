@@ -23,6 +23,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         public let presence: String?   // "presence" frames: "online" | "away" | "offline"
         public let last_read_at: Int64?    // "read" frames: our watermark, moved on another device
         public let kind: String?       // "apps_changed" frames: "created" | "updated" | "removed"
+        public let n: Int?             // "report_notice" frames: how many are waiting
         // The wire text this frame decoded from, attached after decode (never
         // a server field — CodingKeys excludes it): debug surfaces show what
         // actually arrived, fields the lenient decode ignores included.
@@ -30,7 +31,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
 
         private enum CodingKeys: String, CodingKey {
             case type, thread_id, id, created_at, blob, edited_at, ephemeral,
-                 user_id, presence, last_read_at, kind
+                 user_id, presence, last_read_at, kind, n
         }
     }
 

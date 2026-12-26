@@ -669,8 +669,6 @@ struct NativeChatView: View {
                                                               myUserId: store.myUserId) {
             SchemaAppView(store: schemaStore)
                 .id(thread.id + "|" + thread.threadKeyB64 + "|schema")
-        } else if thread.appId == "admin" {
-            MacAdminPane(store: store) // native; the rest of it is in Settings
         } else {
             AppWebSurface(instance: instance, thread: thread,
                           myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
@@ -885,9 +883,10 @@ struct NativeChatView: View {
             .accessibilityAddTraits(t.kind == "dm" ? .isButton : [])
             Spacer()
             // A companion app's view switch (web: Chat | Split | Interface) —
-            // hand-rolled segments so the View segment can be the app's own
-            // avatar (a stock segmented control only takes text/images).
-            if isCompanion(t) {
+            // hand-rolled, so View can be the app's own avatar.
+            if t.isAdminChat {
+                MacAdminSettingsButton(space: instance)
+            } else if isCompanion(t) {
                 appModeSwitch(t)
             } else if t.kind == "group" {
                 // A group with shared apps gets the same bar, its third
@@ -1039,9 +1038,8 @@ struct NativeChatView: View {
     }
 
     private func appModeBinding(_ t: ChatThread) -> Binding<AppViewMode> {
-        // First open honours the app's own defaultView ("interface" is how
-        // Admin opens on its console; the web's appDefaultView) — after that
-        // the member's per-session choice sticks.
+        // First open honours the app's own defaultView (the web's
+        // appDefaultView); after that the member's per-session choice sticks.
         Binding(get: { appModes[t.id] ?? initialMode(t) },
                 set: { appModes[t.id] = $0 })
     }
@@ -1149,6 +1147,8 @@ struct NativeChatView: View {
             ElevenConversationPane(instance: instance, thread: thread, store: store,
                                    selectedID: $selectedID)
                 .id(thread.id + "|" + thread.threadKeyB64 + "|eleven")
+        } else if let thread = selectedThread, thread.isAdminChat { // 🤖 only updates
+            nativeFeed(thread).task(id: thread.id) { await AdminNotes.bring(instance, thread: thread, myUserId: store.myUserId) }
         } else if let thread = selectedThread, thread.isApp {
             // Takeover mini-apps get the app's own interface, full pane —
             // never the raw native event-log feed. Schema-described apps

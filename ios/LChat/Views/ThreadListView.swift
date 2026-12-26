@@ -211,7 +211,7 @@ struct ThreadListView: View {
             }
         }
         .sheet(isPresented: $showNew) {
-            NewChatView(store: store) { newID in path.append(.thread(newID)) }
+            NewChatView(store: store, onAdmin: { path.append(.admin(.home)) }) { newID in path.append(.thread(newID)) }
         }
         .sheet(isPresented: $showSettings) {
             ServerSettingsSheet(store: store)
@@ -455,6 +455,7 @@ struct ThreadListView: View {
         guard liveSocket == nil, let base = store.instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: store.instance.deviceToken)
         socket?.onFrame = { frame in
+            AdminUpdates.shared.heard(frame, in: store) // 🤖 a report, somebody asking
             // Presence needs no refetch — fold the transition straight into the
             // store (rows re-render off the published change).
             if frame.type == "presence", let uid = frame.user_id, let state = frame.presence {

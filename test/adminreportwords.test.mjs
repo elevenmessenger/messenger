@@ -46,6 +46,9 @@ test("every way the server can close a report says what was done", () => {
 
 test("what admins have done reads as a sentence", () => {
   const e = (action, more) => R.deedLine({ actor_id: "a", actor_name: "Aoife", subject_id: "f", subject_name: "Finn", action, ...more });
+  assert.equal(e("join.auto", { actor_id: "auto", actor_name: "someone", subject_name: "Ben" }), "Ben came in from a join link");
+  assert.equal(e("joinlink.approval.auto", { subject_name: "" }), "Aoife set a join link to let anyone in");
+  assert.equal(e("joinlink.approval.manual", { subject_name: "" }), "Aoife set a join link so an admin lets each person in");
   assert.equal(e("member.warned"), "Aoife warned Finn");
   assert.equal(e("join.approved", { subject_name: "$& Co" }), "Aoife let $& Co in from a join link");
   assert.equal(e("report.resolved", { detail: "dismissed" }), "Aoife closed a report. Nothing was needed.");

@@ -580,7 +580,7 @@ struct NativeFeedView: View {
     private var mentionOpenURL: OpenURLAction {
         OpenURLAction { url in
             guard let uid = MentionLink.uid(from: url), let onMemberProfile
-            else { return .systemAction }
+            else { return MacSettingsRoute.shared.press(url, in: instance) }
             onMemberProfile(uid)
             return .handled
         }
@@ -948,7 +948,7 @@ struct NativeFeedView: View {
             // left is Reopen.
             if model.dmClosed {
                 dmClosedBanner
-            } else {
+            } else if !thread.isAdminChat {
                 // The material band lives on the input row INSIDE `composer`,
                 // never on this whole inset: staged previews/banners float
                 // transparent above it, so the band can't grow and curtain the
@@ -2063,7 +2063,7 @@ struct NativeFeedView: View {
             actions.onReport = { onReport(m) }
         }
         actions.restrictReplies(to: thread.allowedReplyTypes)
-        return actions
+        return actions.offered(on: m)
     }
 
     // Routing (spec §10.5): Reply/Edit on a bubble rendered INSIDE the docked

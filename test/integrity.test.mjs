@@ -330,6 +330,77 @@ await test("recordAlert files a deduped, banner-raising alert (KT key-substituti
   assert.equal(mon.unresolvedAlerts().length, 2);
 });
 
+// ---- one alert for each key somebody publishes ----------------------------
+
+const kt = () => {
+  const store = fakeStore(), raised = [];
+  const mon = createIntegrity({ store, fetchPage: async () => ({ checkpoints: [], public_key: "" }), onAlert: () => raised.push(1) });
+  return { store, raised, mon, shown: () => mon.unresolvedAlerts().length };
+};
+
+await test("a key swapped after a dismissal raises it again, once", async () => {
+  const { mon, shown, raised } = kt();
+  await mon.keyChecked("isla", "key-1", false);
+  await mon.keyChecked("isla", "key-1", false);
+  assert.deepEqual([shown(), raised.length], [1, 1]);
+  mon.acknowledge();
+  await mon.keyChecked("isla", "key-1", false);
+  assert.equal(shown(), 0, "the same key stays dismissed");
+  await mon.keyChecked("isla", "key-2", false);
+  await mon.keyChecked("isla", "key-2", false);
+  assert.deepEqual([shown(), raised.length], [1, 2]);
+});
+
+for (const ok of [false, true]) {
+  await test(`dismissed before alerts named a key (their key ${ok ? "passes" : "fails"} now)`, async () => {
+    const { mon, shown } = kt();
+    mon.recordAlert("key-substitution", "isla"); // as it was recorded then
+    mon.acknowledge();
+    await mon.keyChecked("isla", "key-1", ok);
+    assert.equal(shown(), 0, "not raised again for its new shape");
+    await mon.keyChecked("isla", "key-2", false);
+    assert.equal(shown(), 1, "but another key is");
+    assert.equal(mon.state().alerts.length, 2);
+  });
+}
+
+await test("one from before that wasn't dismissed shows once, and still can be", async () => {
+  const { mon, shown, raised } = kt();
+  mon.recordAlert("key-substitution", "isla");
+  await mon.keyChecked("isla", "key-1", false);
+  assert.deepEqual([shown(), raised.length], [1, 1]);
+  mon.recordAlert("key-substitution", "isla"); // another tab, still on the old page
+  await mon.keyChecked("isla", "key-1", false);
+  assert.equal(shown(), 1);
+  mon.acknowledge();
+  await mon.keyChecked("isla", "key-1", false);
+  assert.equal(shown(), 0);
+});
+
+await test("a dismissal whose alert is long gone still counts", async () => {
+  const { mon, store, shown } = kt();
+  store.setItem("lchat_ckpt", JSON.stringify({ alerts: [], acked: ["key-substitution:isla"] }));
+  await mon.keyChecked("isla", "key-1", false);
+  assert.equal(shown(), 0);
+});
+
+await test("a poll or a sample that was under way brings nothing back", async () => {
+  for (const run of ["poll", "sampleAndVerify"]) {
+    const store = fakeStore();
+    let during;
+    const wait = async () => { await during?.(); return { checkpoints: [], proofs: [] }; };
+    const mon = createIntegrity({ store, fetchPage: wait });
+    mon.recordAlert("key-substitution", "isla");
+    mon.acknowledge();
+    mon.recordAlert("key-substitution", "hugo");
+    store.setItem("lchat_ckpt", JSON.stringify({ ...mon.state(), roots: ["r"] }));
+    during = async () => { await mon.keyChecked("isla", "key-1", false); mon.acknowledge(); };
+    await (run === "poll" ? mon.poll() : mon.sampleAndVerify([{ msgId: 1, blobHash: "x" }], wait));
+    assert.equal(mon.unresolvedAlerts().length, 0, run);
+    assert.equal(mon.state().alerts.length, 2, run);
+  }
+});
+
 for (const r of results) console.log(r);
 if (process.exitCode) console.log("\nSOME TESTS FAILED");
 else console.log("\nALL PASSED");

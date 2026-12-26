@@ -901,7 +901,7 @@ struct FeedMessageRow: View {
             // A tapped @mention chip carries a MentionLink URL — intercept it
             // into the profile card; every real link keeps the system route.
             .environment(\.openURL, OpenURLAction { url in
-                guard let uid = MentionLink.uid(from: url) else { return .systemAction }
+                guard let uid = MentionLink.uid(from: url) else { return AdminChatLine.press(url) }
                 hooks.onMentionTap(uid)
                 return .handled
             })

@@ -30,6 +30,7 @@ import XCTest
         try await settings()
         try await apps()
         try await levels()
+        try await chat()
         press("People")
 
         // Everyone, and a search.
@@ -355,6 +356,26 @@ import XCTest
         back()
         back()
         see("2 reports")
+    }
+
+    /// Admin's chat: a line for somebody asking, its button, and Settings.
+    private func chat() async throws {
+        back() // the list of chats
+        _ = try await get("/ask")
+        // This app writes it, once it has given a browser time to.
+        let row = app.staticTexts["Admin"].firstMatch
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Someone is asking to join.'")).firstMatch.waitForExistence(timeout: 40), "no line in the list")
+        row.tap()
+        see("Someone is asking to join.")
+        XCTAssertFalse(app.textViews.firstMatch.exists, "nobody writes here")
+        try check("adminchat", audit: false)
+        press("See who")
+        see("Ivy")
+        see("Poster link, today")
+        back()
+        press("Settings")
+        see("2 reports")
+        see("1 person asking to join")
     }
 
     private func write(_ words: String, in label: String, line: UInt = #line) {

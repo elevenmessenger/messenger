@@ -46,13 +46,14 @@ export async function applyTiers(rows, live) {
     }
     // Holder-side self-healing (grantInstanceKeyTo's rule, per level): wrap
     // our copy to any member still missing theirs — no nudge needed, so key
-    // delivery survives the one-shot prod being missed.
+    // delivery survives the one-shot prod being missed. Someone we share no
+    // chat with isn't in the roster: the server gives us their key in `needs`.
     if (tierKeyB64[t.id]) {
       const have = new Set(t.have || []);
       const grants = [];
       for (const uid of (t.members || []).filter((u) => !have.has(u))) {
-        const e = roster.find((x) => x.user_id === uid && x.public_key);
-        if (e) grants.push({ user_id: uid, wrapped: await wrapThreadKey(tierKeyB64[t.id], e.public_key) });
+        const pub = roster.find((x) => x.user_id === uid)?.public_key || t.needs?.[uid];
+        if (pub) grants.push({ user_id: uid, wrapped: await wrapThreadKey(tierKeyB64[t.id], pub) });
       }
       if (grants.length) {
         fetch(`/api/tiers/${encodeURIComponent(t.id)}/keys`, {
@@ -141,7 +142,11 @@ export function levelPrice(t) {
 // moment — the server allows it for admins only). A minting admin who isn't a
 // member of the level DISCARDS the raw key after wrapping: curating a level
 // must not silently grant the curator read access to what it will gate.
-export async function ensureTierKeys(id) {
+//
+// keyOf gives someone's published key. The roster leaves out people this member
+// shares no chat with, and can be replaced at any moment, so Admin has its own.
+const rosterKey = (uid) => roster.find((x) => x.user_id === uid)?.public_key;
+export async function ensureTierKeys(id, keyOf = rosterKey) {
   await loadTiers();
   const level = tiers.find((t) => t.id === id);
   if (!level) return;
@@ -157,8 +162,8 @@ export async function ensureTierKeys(id) {
   }
   const grants = [];
   for (const uid of need) {
-    const e = roster.find((x) => x.user_id === uid && x.public_key);
-    if (e) grants.push({ user_id: uid, wrapped: await wrapThreadKey(b64, e.public_key) });
+    const pub = keyOf(uid);
+    if (pub) grants.push({ user_id: uid, wrapped: await wrapThreadKey(b64, pub) });
   }
   if (!grants.length) return; // a key that reached nobody must not be installed
   const r = await fetch(`/api/tiers/${encodeURIComponent(id)}/keys`, {

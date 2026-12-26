@@ -83,7 +83,8 @@ func (r *Runtime) handleResearch(threadID string, key []byte, p *researchPayload
 			r.logf("research: result: %v", err)
 		}
 	}
-	if r.ai == nil {
+	ai := r.ai // for the whole of it, even if an admin turns AI off meanwhile
+	if ai == nil {
 		reply(map[string]any{"error": "I don't have a model brain on this server, so I can't research — an operator needs to configure a model provider on the sidecar."})
 		return
 	}
@@ -96,7 +97,7 @@ func (r *Runtime) handleResearch(threadID string, key []byte, p *researchPayload
 		goal = goal[:maxResearchGoal]
 	}
 	reply(map[string]any{"data": "started"}) // the chip's ack — the answer follows as a normal reply
-	go r.runResearch(threadID, key, p, opened, goal)
+	go r.runResearch(ai, threadID, key, p, opened, goal)
 }
 
 // researchTool is one granted service's read op as a model tool. Tool names
@@ -151,7 +152,7 @@ func researchTools(services []string) []anthTool {
 // runResearch is the bounded loop: read tools only, fenced results, one
 // posted answer. Tokens stay in `opened` — no token, grant, or refresh
 // secret is ever part of a prompt or a tool_result.
-func (r *Runtime) runResearch(threadID string, key []byte, p *researchPayload, opened map[string]*grant, goal string) {
+func (r *Runtime) runResearch(ai modelClient, threadID string, key []byte, p *researchPayload, opened map[string]*grant, goal string) {
 	tc := &ThreadCtx{rt: r, ID: threadID, key: key}
 	stop := make(chan struct{})
 	go func() {
@@ -199,7 +200,7 @@ func (r *Runtime) runResearch(threadID string, key []byte, p *researchPayload, o
 	calls := 0
 	final := ""
 	for {
-		resp, err := r.ai.create(anthRequest{
+		resp, err := ai.create(anthRequest{
 			Model:     r.model,
 			MaxTokens: 4096,
 			System:    system,

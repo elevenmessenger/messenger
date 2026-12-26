@@ -5,17 +5,25 @@
 // Overview, People, Invites and links, and Reports are pages of their own
 // (adminoverview.js, adminpeoplepage.js, adminlinkspage.js,
 // adminreportspage.js), drawn from one reading of who's here and what's waiting.
-// So are Name and photo and Server (adminprofilepage.js, adminserverpage.js),
-// drawn from the space's settings. The other settings are adminpanel.js, the
-// same ones Admin's chat still shows. Each is made once and shown when it's
-// asked for, so half-written text is still there after a look at another topic.
-import { styles as panelStyles, render } from "/static/adminpanel.js";
+// So are Name and photo, Server, and Apps and bots (adminprofilepage.js,
+// adminserverpage.js, adminappspage.js, adminbotspage.js), drawn from the
+// space's settings, and Access levels (adminlevelspage.js). Each is made once
+// and shown when it's asked for, so half-written text is still there after a
+// look at another topic. Admin's own chat still shows adminpanel.js, and only
+// its styles are used here.
+import { styles as panelStyles } from "/static/adminpanel.js";
+import { installedApps } from "/static/adminappsbridge.js";
+import { appsPage, installedPages, styles as appStyles } from "/static/adminappspage.js";
+import { BOTS, NEW_BOT, APPS, PASTED, aboutApps, appIn, botAt, botIn } from "/static/adminappswords.js";
+import { botPage, botsPage, newBotPage } from "/static/adminbotspage.js";
 import { needs, paintOverview } from "/static/adminoverview.js";
 import { peopleList, personPage, styles as peopleStyles } from "/static/adminpeoplepage.js";
 import { ASKING, NEW, askingPage, invitesPage, linkPage, linkStore, newLinkPage, styles as linkStyles } from "/static/adminlinkspage.js";
-import { FORM, profilePage, spaceStore, styles as profileStyles } from "/static/adminprofilepage.js";
+import { FORM, pageStore, profilePage, styles as profileStyles } from "/static/adminprofilepage.js";
 import { repairPage, serverPage } from "/static/adminserverpage.js";
 import { logPage, reportPage, reportsList, styles as reportStyles } from "/static/adminreportspage.js";
+import { contributePage, donationsPage, levelPage, levelsPage, membersPage, newLevelPage, pricePage, readLevels, styles as levelStyles } from "/static/adminlevelspage.js";
+import { CONTRIBUTE_AT, DONATIONS_AT, NEW_AT, readAt } from "/static/adminlevelwords.js";
 import { chevron, repaint, styles as rowStyles } from "/static/adminrows.js";
 import { backToChats, openAdmin, topicRead } from "/static/adminway.js";
 import { LOAD, LOG, TOPICS } from "/static/admintopics.js";
@@ -26,7 +34,6 @@ import { h } from "/static/dom.js";
 import { showNewChat } from "/static/lazysurfaces.js";
 import { qrCanvas } from "/static/qrcode.js";
 
-const OWN = ["", "people", "invites", "reports", "profile", "server"]; // pages of their own, not the panel's
 const NARROW = "(max-width: 720px)"; // where the chats go to one column too
 
 const styles = `
@@ -50,16 +57,8 @@ const styles = `
 .adminpage-up { display: none; align-items: center; gap: 4px; min-height: 44px; padding: 6px 12px 6px 0; color: var(--ink); text-decoration: none; }
 .adminpage-up.always { display: inline-flex; margin: -14px 0 4px -6px; }
 .adminpage-up svg { width: 20px; height: 20px; }
-/* The panel's sections were drawn for a narrow column in small capitals. */
-.adminpage .admin-root { max-width: none; margin: 0; padding: 0; }
-.adminpage .admin-group { border-top: 0; margin: 0 0 18px; padding: 18px 20px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; }
-.adminpage .admin-eyebrow { font-size: 16px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--ink); }
-.adminpage .admin-status:empty { display: none; }
-.adminpage summary { padding: 8px 0; }
-.adminpage .admin-newlink input { flex-basis: 100%; }
 .adminpage .admin-preview { box-shadow: none; border-color: var(--border); border-radius: 14px; }
 .adminpage .admin-preview-caption { margin-bottom: 20px; }
-.adminpage .admin-report-when { font-size: 12px; }
 @media (max-width: 720px) {
   .adminpage-side { width: 100%; border: 0; background: none; padding-top: calc(8px + env(safe-area-inset-top, 0px)); padding-right: calc(10px + env(safe-area-inset-right, 0px)); }
   .adminpage-side h1 { font-size: 30px; margin: 6px 10px 14px; }
@@ -78,14 +77,13 @@ const styles = `
   .adminpage-main h1 { font-size: 30px; margin: 6px 4px 0; }
   .adminpage-up, .adminpage-up.always { display: inline-flex; margin: 0; font-size: 17px; }
   .adminpage-up svg { width: 22px; height: 22px; }
-  .adminpage .admin-group { padding: 16px; }
   .adminpage[data-topic=""] .adminpage-main, .adminpage:not([data-topic=""]) .adminpage-side { display: none; }
 }
 `;
 
 export function mount(page) {
   injectStyles("admin-ui", panelStyles);
-  injectStyles("adminpage", rowStyles + peopleStyles + reportStyles + linkStyles + profileStyles + styles);
+  injectStyles("adminpage", rowStyles + peopleStyles + reportStyles + linkStyles + profileStyles + appStyles + levelStyles + styles);
   const bridge = setupBridge();
 
   // On a phone this is Admin's front page: what needs you, then the topics.
@@ -105,7 +103,6 @@ export function mount(page) {
   const title = h("h1", { tabindex: "-1" });
   const upTo = h("span");
   const up = h("a", { class: "adminpage-up" }, chevron(), upTo);
-  const settings = h("div");
   const overview = h("div");
   const everyone = peopleList({ bridge });
   const someone = personPage({ bridge, qrCanvas, reload: () => load(), leave: () => openAdmin("people", true) });
@@ -120,25 +117,38 @@ export function mount(page) {
   const newLink = newLinkPage({ bridge, store, open: toLink });
   const invite = h("button", { type: "button", class: "adminpage-act", onclick: () => showNewChat("invite") }, "Invite someone");
   const save = h("button", { type: "submit", form: FORM, class: "adminpage-act" }, "Save");
-  const space = spaceStore({ bridge, changed: () => { if (page.isConnected) { paintSpace(); paint(); } } });
+  const space = pageStore({ read: bridge.groupInfo, changed: () => { if (page.isConnected) { paintSpace(); paint(); } } });
   const profile = profilePage({ bridge, store: space });
   const server = serverPage({ bridge, store: space });
   const repair = repairPage({ bridge });
-  // In place of a page of its own when it couldn't be read.
+  const toApps = (at) => openAdmin("apps/" + at, true);
+  const files = pageStore({ read: installedApps, changed: () => { if (page.isConnected) { paintFiles(); paint(); } } });
+  const { list: installed, paste, one: app } = installedPages({ store: files, open: toApps });
+  const apps = appsPage({ bridge, store: space, installed: files });
+  const bots = botsPage({ store: space });
+  const bot = botPage({ bridge, reload: () => load() });
+  const newBot = newBotPage({ store: space, reload: () => load(), added: (r, here) => { if (here) { bot.added(r); toApps(botAt(r.id)); } } });
+  const tiers = pageStore({ read: readLevels(bridge), changed: () => { if (page.isConnected) { paintLevels(); paint(); } } });
+  const onTier = { bridge, store: tiers, changed: () => Promise.all([tiers.read(), load()]) };
+  const levels = levelsPage(onTier);
+  const level = levelPage(onTier);
+  const members = membersPage(onTier);
+  const price = pricePage(onTier);
+  const newLevel = newLevelPage({ ...onTier, open: (at) => openAdmin("levels/" + at, true) });
+  const donations = donationsPage({ bridge });
+  const contribute = contributePage({ bridge });
+  // In place of a page when what it shows couldn't be read.
   const retry = h("button", { type: "button", onclick: async () => {
     retry.disabled = true;
-    await Promise.all([load(), its(place.topic)?.read()]);
+    await Promise.all([load(), its(place)?.read()]);
     retry.disabled = false;
     if (failed.hidden) title.focus({ preventScroll: true });
   } }, "Try again");
   const failed = h("div", { class: "adminpage-failed", hidden: true }, h("p", { role: "status" }, LOAD), retry);
   const main = h("main", { class: "adminpage-main" }, h("div", { class: "adminpage-in" },
-    up, h("div", { class: "adminpage-head" }, title, invite, save), failed, overview, everyone.box, someone.box, reports.box, report.box, log.box, invites.box, asking.box, joinLink.box, newLink.box, profile.box, server.box, repair.box, settings));
+    up, h("div", { class: "adminpage-head" }, title, invite, save), failed, overview, everyone.box, someone.box, reports.box, report.box, log.box, invites.box, asking.box, joinLink.box, newLink.box, profile.box, server.box, repair.box, apps.box, bots.box, bot.box, newBot.box, installed.box, paste.box, app.box,
+    levels.box, level.box, members.box, price.box, newLevel.box, donations.box, contribute.box));
   page.append(side, main);
-
-  // No thread behind it, so no ctx.threadId: release notes are posted when
-  // Admin's own chat is opened.
-  render({}, settings, { imports: { qrCanvas }, own: OWN });
 
   const narrow = matchMedia(NARROW);
   let place = null; // { topic, id }: whose page, or which link or report
@@ -146,7 +156,7 @@ export function mount(page) {
   let missed = false; // the last read failed
   let turn = 0;
   // its: what a topic is drawn from, when that isn't data.
-  const its = (topic) => (topic === "invites" ? store : topic === "profile" || topic === "server" ? space : null);
+  const its = ({ topic, id }) => (topic === "invites" ? store : topic === "levels" ? tiers : topic === "apps" && aboutApps(id) ? files : topic === "profile" || topic === "server" || topic === "apps" ? space : null);
 
   // load reads what Overview, People and the counts are made of. A refresh that
   // fails leaves what's there.
@@ -179,6 +189,7 @@ export function mount(page) {
       someone.paint(data);
       reports.paint(data);
       report.paint(data);
+      for (const p of [apps, bots, bot, level, members]) p.paint(data);
       paintLinks();
     }
     paint();
@@ -203,45 +214,49 @@ export function mount(page) {
   };
 
   const paintSpace = () => {
-    if (space.got) for (const p of [profile, server]) p.paint();
+    if (space.got) for (const p of [profile, server, apps, bots, newBot]) p.paint();
+  };
+
+  const paintFiles = () => {
+    if (files.got) for (const p of [installed, app, apps]) p.paint();
+  };
+
+  const paintLevels = () => {
+    if (tiers.got) for (const p of [levels, level, members, price]) p.paint();
   };
 
   // part is the page within a topic, if one's open. onScreen is what's been
   // looked at: one report or link isn't the list of what's waiting.
-  const parts = { people: () => someone, reports: (id) => (id === LOG ? log : report), invites: (id) => (id === ASKING ? asking : id === NEW ? newLink : joinLink), server: () => repair };
+  const parts = { people: () => someone, reports: (id) => (id === LOG ? log : report), invites: (id) => (id === ASKING ? asking : id === NEW ? newLink : joinLink), server: () => repair,
+    apps: (id) => ({ [BOTS]: bots, [NEW_BOT]: newBot, [APPS]: installed, [PASTED]: paste }[id] || (appIn(id) ? app : bot)),
+    levels: (id) => ({ [NEW_AT]: newLevel, [DONATIONS_AT]: donations, [CONTRIBUTE_AT]: contribute }[id] || { members, price }[readAt(id)?.page] || level) };
   const part = () => (place.id ? parts[place.topic](place.id) : null);
   const onScreen = () => (place && (!place.id || place.topic === "people" || place.id === ASKING) ? place.topic : "");
 
   const paint = () => {
     if (!place) return;
     const { topic } = place, one = part();
-    if (one && one.gone()) return openAdmin(topic, true); // removed, or never here
+    if (one && one.gone()) return openAdmin(one.up ? one.up.href.slice(7) : topic, true); // removed, or never here
     const at = TOPICS.find((t) => t.id === topic);
     const list = narrow.matches && !topic;
-    const own = OWN.includes(topic);
-    const from = its(topic); // the settings need nothing from data
-    const ready = one === repair || ((from === space || !!data) && (!from || !!from.got));
+    const from = its(place);
+    const alone = from === files || (from === space && topic !== "apps"); // these need nothing from data
+    const ready = one === repair || ((alone || !!data) && (!from || !!from.got));
     page.dataset.topic = topic;
     title.textContent = (one && one.name()) || at.title;
-    up.href = one ? "#admin/" + topic : "#admin";
-    upTo.textContent = one ? at.title : "Admin";
+    up.href = one && one.up ? one.up.href : one ? "#admin/" + topic : "#admin";
+    upTo.textContent = one && one.up ? one.up.title : one ? at.title : "Admin";
     up.classList.toggle("always", !!one);
     invite.hidden = !(topic === "people" || topic === "invites") || !!one || !ready;
     save.hidden = topic !== "profile" || !ready;
-    failed.hidden = !own || one === log || ready || !((missed && from !== space) || (from && from.failed));
+    failed.hidden = one === log || ready || !((missed && !alone) || (from && from.failed));
     overview.hidden = topic !== "" || !ready;
-    for (const [on, p] of [["people", everyone], ["reports", reports], ["invites", invites], ["profile", profile], ["server", server]]) p.box.hidden = topic !== on || !!one || !ready;
-    for (const p of [someone, report, asking, joinLink, newLink, repair]) p.box.hidden = one !== p || !ready;
+    for (const [on, p] of [["people", everyone], ["reports", reports], ["invites", invites], ["profile", profile], ["server", server], ["apps", apps], ["levels", levels]]) p.box.hidden = topic !== on || !!one || !ready;
+    for (const p of [someone, report, asking, joinLink, newLink, repair, bots, bot, newBot, installed, paste, app, level, members, price, newLevel, donations, contribute]) p.box.hidden = one !== p || !ready;
     log.box.hidden = one !== log;
-    settings.hidden = own;
     for (const a of links) {
       if (a.dataset.topic === topic && !list) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
-    }
-    for (const part of settings.querySelectorAll(".admin-root > *")) {
-      part.hidden = part.dataset.topic !== topic;
-      const head = part.querySelector(":scope > h2");
-      if (head) head.hidden = head.textContent === at.title; // the page has just said it
     }
     if (data) topicRead(onScreen());
   };
@@ -251,8 +266,8 @@ export function mount(page) {
   return {
     show: (to) => {
       if (place && to.topic === place.topic && to.id === place.id) return;
-      const from = its(to.topic);
-      const into = !!from && !(place && its(place.topic) === from);
+      const from = its(to);
+      const into = !!from && !(place && its(place) === from);
       place = to;
       const one = part(); // nobody’s, and no report, on any other page
       someone.show(one === someone ? to.id : "");
@@ -264,13 +279,26 @@ export function mount(page) {
       profile.show();
       server.show();
       repair.show(to.topic === "server" ? to.id : "");
+      apps.show(to.topic === "apps" && !one);
+      bots.show(one === bots);
+      bot.show(one === bot ? botIn(to.id) || "none" : "");
+      newBot.show(one === newBot);
+      installed.show();
+      paste.show();
+      app.show(one === app ? appIn(to.id) : "");
+      const tier = readAt(to.id)?.id || "none";
+      levels.show(to.topic === "levels" && !one);
+      for (const p of [level, members, price]) p.show(one === p ? tier : "");
+      newLevel.show();
+      donations.show(one === donations);
+      contribute.show(one === contribute);
       if (into) from.read();
       paint();
       main.scrollTop = 0;
       (narrow.matches && !to.topic ? listTitle : title).focus({ preventScroll: true });
     },
     topic: onScreen,
-    refresh: () => { load(); if (place) its(place.topic)?.read(); },
+    refresh: () => { load(); if (place) its(place)?.read(); },
     people: load,
     seen: () => data && topicRead(onScreen()),
   };

@@ -127,8 +127,21 @@ func TestGroupDescription(t *testing.T) {
 		t.Fatalf("clear left residue: %v", g["description"])
 	}
 
-	// Oversized descriptions are rejected.
-	if resp := post(adminTok, `{"description":"`+strings.Repeat("x", 1500)+`"}`); resp.StatusCode != 400 {
-		t.Fatalf("oversize: want 400, got %d", resp.StatusCode)
+	// As long as the box allows: 500, counted as a browser does (an emoji is
+	// two). What's kept is all of it.
+	for name, full := range map[string]string{
+		"letters":  strings.Repeat("x", 500),
+		"Japanese": strings.Repeat("語", 500),
+		"emoji":    strings.Repeat("🧀", 250),
+	} {
+		if resp := post(adminTok, `{"description":"`+full+`"}`); resp.StatusCode != 200 {
+			t.Fatalf("500 of %s: want 200, got %d", name, resp.StatusCode)
+		}
+		if resp := post(adminTok, `{"description":"`+full+`x"}`); resp.StatusCode != 400 {
+			t.Fatalf("501 of %s: want 400, got %d", name, resp.StatusCode)
+		}
+		if g := getJSON(ts.URL + "/api/group?token=" + memberTok); g["description"] != full {
+			t.Fatalf("500 of %s came back as %v", name, g["description"])
+		}
 	}
 }

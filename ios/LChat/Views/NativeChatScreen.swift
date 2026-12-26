@@ -959,9 +959,8 @@ struct NativeChatScreen: View {
                 .ignoresSafeArea(.container, edges: .vertical)
             // Cold loads show the loader; the first layout already lands at
             // the bottom, so there is no settle pass left to hide.
-            if !model.ready {
-                ProgressView()
-            }
+            if !model.ready { ProgressView() }
+            else if thread.isAdminChat, model.messages.isEmpty { AdminChatIntro() }
         }
         // The open, foregrounded chat is being read — arrivals here must not
         // accrue an unread badge.
@@ -1120,7 +1119,7 @@ struct NativeChatScreen: View {
                 .environment(\.chatFontSize, chatFontSize)
                 .environment(\.mentionIndex, model.mentionIndex)
                 .environment(\.openURL, OpenURLAction { url in
-                    guard let uid = MentionLink.uid(from: url) else { return .systemAction }
+                    guard let uid = MentionLink.uid(from: url) else { return AdminChatLine.press(url) }
                     headerProfile = HeaderProfileTarget(id: uid)
                     return .handled
                 })
@@ -1186,7 +1185,7 @@ struct NativeChatScreen: View {
                 reportTarget = ReportTarget(uid: uid, evidence: ReportEvidence(message: m))
             }
         }
-        return actions
+        return actions.offered(on: m)
     }
 
     // Reply/Edit on a bubble INSIDE the open thread OVERLAY (the Mac pane's

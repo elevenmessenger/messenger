@@ -64,7 +64,8 @@ One identity in the existing sidecar — **Eleven** when present, elected in
   (the queue is server-side), and reconcile (on connect + a slow ticker)
   heals lost or stale ones;
 - on each tick, re-reads the charter (edits/deletes take effect immediately),
-  re-arms the next occurrence *first* (a crash can't silence the bot), then
+  re-arms the next occurrence *first* (a crash can't silence the bot; a run it
+  cut off is done again after the restart, `internal/bot/catchup.go`), then
   runs the task.
 
 ## What a run is: the task engine
