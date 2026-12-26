@@ -10,7 +10,6 @@ import SwiftUI
 struct MacSaveLine: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject private var save = HomeSaveStatus.shared
-    @Environment(\.openSettings) private var openSettings
     /// Whether the account's saved list is locked on this Mac.
     let sealed: Bool
     /// In Settings the unlock doors are right below — no button to get there.
@@ -35,8 +34,7 @@ struct MacSaveLine: View {
                     // The unlock lives in Settings (approve from a device you
                     // already use, or the other ways in).
                     Button(HomeSaveCopy.unlock + "…") {
-                        NSApp.activate(ignoringOtherApps: true)
-                        openSettings()
+                        MacSettingsRoute.shared.show(.general)
                     }
                 }
             } else {

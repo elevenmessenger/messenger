@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import LChatCore
 import UserNotifications
 
@@ -30,9 +31,17 @@ final class MacSpaceLive {
     // marks the open chat read only then. The view clears it when it unmounts.
     var isActive = false
 
+    private var watching: AnyCancellable?
+
     init(instance: SavedInstance) {
         self.instance = instance
         self.store = ThreadStore(instance: instance)
+        // 🤖 Whether they run this space, for the list in Settings. The store
+        // says before the roster has changed, so it's read a turn later.
+        watching = store.$roster.receive(on: RunLoop.main).sink { [weak store] _ in
+            guard let store, !store.roster.isEmpty else { return }
+            AdminSpaces.shared.note(store.instance.id, runs: store.isAdmin)
+        }
     }
 
     deinit { liveSocket?.stop() }
@@ -44,6 +53,9 @@ final class MacSpaceLive {
         if id.hasPrefix("space:") || store.threads.contains(where: { $0.id == id }) { return id }
         return nil
     }
+
+    /// 🤖 For tests: whether anything keeps it current.
+    var hasSocket: Bool { liveSocket != nil }
 
     func stop() {
         liveSocket?.stop()
@@ -70,6 +82,7 @@ final class MacSpaceLive {
         // rides along for thread keys (payloads display decrypted).
         ThreadEventLog.shared.record(frame, store: store)
 #endif
+        AdminUpdates.shared.heard(frame, in: store) // 🤖 a report, somebody asking
         // Presence needs no refetch — fold the transition straight into the
         // store (rows re-render off the published change).
         if frame.type == "presence", let uid = frame.user_id, let state = frame.presence {
@@ -136,7 +149,7 @@ final class MacSpaceLive {
         // isAdmin-gated UI read — without this a stale copy would
         // persist until the next msg/edit/delete.
         guard frame.ephemeral != true,
-              ["msg", "edit", "delete", "role_changed", "pinned_changed", "thread_settings"].contains(frame.type) else { return }
+              (["msg", "edit", "delete", "role_changed", "pinned_changed", "thread_settings"] + LevelKeys.frames).contains(frame.type) else { return }
         if frame.type == "msg" { notifyIfBackgrounded(frame) }
         scheduleRefresh()
     }

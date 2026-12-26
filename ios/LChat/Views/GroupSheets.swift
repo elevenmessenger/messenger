@@ -66,7 +66,6 @@ struct MembersSheet: View {
                     Avatar(name: store.displayName(for: e), size: 72,
                            source: store.avatarSource(for: e))
                 }
-                .presentationDetents([.medium])
             }
             .safeAreaInset(edge: .bottom) {
                 if !selected.isEmpty {

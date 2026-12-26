@@ -211,7 +211,7 @@ struct ThreadListView: View {
             }
         }
         .sheet(isPresented: $showNew) {
-            NewChatView(store: store) { newID in path.append(.thread(newID)) }
+            NewChatView(store: store, onAdmin: { path.append(.admin(.home)) }) { newID in path.append(.thread(newID)) }
         }
         .sheet(isPresented: $showSettings) {
             ServerSettingsSheet(store: store)
@@ -455,6 +455,7 @@ struct ThreadListView: View {
         guard liveSocket == nil, let base = store.instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: store.instance.deviceToken)
         socket?.onFrame = { frame in
+            AdminUpdates.shared.heard(frame, in: store) // 🤖 a report, somebody asking
             // Presence needs no refetch — fold the transition straight into the
             // store (rows re-render off the published change).
             if frame.type == "presence", let uid = frame.user_id, let state = frame.presence {
@@ -513,7 +514,7 @@ struct ThreadListView: View {
             // same one reportableAdmins and isAdmin-gated UI read — a stale
             // copy would otherwise persist until the next msg/edit/delete.
             guard frame.ephemeral != true,
-                  ["msg", "edit", "delete", "role_changed", "pinned_changed"].contains(frame.type) else { return }
+                  (["msg", "edit", "delete", "role_changed", "pinned_changed"] + LevelKeys.frames).contains(frame.type) else { return }
             guard !refreshPending else { return }
             refreshPending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {

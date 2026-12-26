@@ -88,13 +88,7 @@ struct ElevenChatScreen: View {
                                                          myUserId: store.myUserId)
             m?.openQuickForm = { showQuickForm = true }
             m?.openThread = { id in path.append(.thread(id)) }
-            m?.openAdmin = {
-                Task { @MainActor in
-                    if let id = await store.openOrCreateAppThread(app: "admin", title: "Admin") {
-                        path.append(.thread(id))
-                    }
-                }
-            }
+            m?.openAdmin = { path.append(.admin(.home)) }
             m?.openDiscover = { showDiscover = true }
             m?.openInvite = { showInvite = true }
             m?.makePhrase = { showPhrase = true }

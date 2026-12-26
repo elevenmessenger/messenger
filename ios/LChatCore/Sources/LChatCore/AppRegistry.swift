@@ -225,6 +225,9 @@ public final class AppRegistry: ObservableObject {
         // two are the product's own onboarding conversations, not catalogue
         // apps (places:[], never picked).
         if id == "setup" || id == "welcome" { return .flow }
+        // 🤖 Admin's thread is only its updates. Its pages are the app's own
+        // (AdminPages.swift), and older spaces still report the panel here.
+        if id == "admin" { return .companion(defaultView: "chat", chatOnly: true, chatReadOnly: true) }
         if AppSchemaRegistry.hasSchema(for: id) {
             return .schema(companion: isCompanion(id))
         }

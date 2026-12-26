@@ -250,7 +250,7 @@ public struct MessageBubble: View {
             && !message.edited
             && message.replyCount == 0
             && message.raw.warn != true
-            && message.raw.card == nil
+            && message.raw.card == nil && message.raw.adminLine?.button == nil
             && !(showSender && !message.mine)
             && !message.text.isEmpty
             && Self.cachedFirstLink(message.text) == nil
@@ -435,9 +435,8 @@ public struct MessageBubble: View {
                     }
                 }
             }
-            if !message.reactions.isEmpty {
-                reactionChips
-            }
+            if let line = message.raw.adminLine { AdminLineButton(line: line, ink: ink) }
+            if !message.reactions.isEmpty { reactionChips }
             if message.edited {
                 Text("edited")
                     .font(.system(size: 11)) // .edited-tag

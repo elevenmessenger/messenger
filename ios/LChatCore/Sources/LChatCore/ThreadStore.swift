@@ -90,10 +90,11 @@ public final class ThreadStore: ObservableObject {
     }
     // Sealed-branding latch: the decrypted name, resolved at most once per
     // store lifetime (see refresh — the resolver is a 600k-iteration PBKDF2).
-    private var sealedInstanceName: String?
+    var sealedInstanceName: String?
     private var sealedNameAttempted = false
     private var tierKeysB64: [String: String] = [:] // level id -> our unwrapped key
     private var tiers: [TierRow] = []               // /api/tiers rows, personalised
+    var levelKeys = LevelKeys()                     // who we've given a level's key to
     private var rosterLabels: [String: String] = [:]
 
     // Per-viewer names (#577): what *I* call people, opened from the sealed
@@ -332,13 +333,7 @@ public final class ThreadStore: ObservableObject {
         }
         tierKeysB64 = folded.tierKeysB64
         tiers = tierRows
-        // A level we belong to whose key hasn't reached this device: prod the
-        // holders (keyless), mirroring the web's loadTiers auto-nudge.
-        for row in tierRows where (row.mine ?? false)
-            && (row.wrapped ?? "").isEmpty && !(row.have ?? []).isEmpty {
-            let id = row.id
-            Task { await api.nudgeTier(id) }
-        }
+        passOnLevelKeys(tierRows, held: tierKeysB64, people: people, api: api)
         // Publish only real changes: most activity-driven refreshes fold to
         // the exact rows already showing (e.g. a message in the open chat its
         // own feed already rendered), and an unchanged publish still costs a
@@ -657,7 +652,7 @@ public final class ThreadStore: ObservableObject {
                 // any device means we've read it. Old payloads have no uid; fall
                 // back to the screen name (mirrors ownMessage in web/static/ui.js).
                 if let uid = p.uid, !myUserId.isEmpty {
-                    lastMine = uid == myUserId
+                    lastMine = uid == myUserId && !AdminChatLine.isNews(p.type)
                 } else if let n = p.name, !n.isEmpty {
                     lastMine = n == rosterLabels[myUserId]
                 }
@@ -1490,7 +1485,7 @@ public final class ThreadStore: ObservableObject {
     // and self-join — requires the instance key to have reached this device.
     public func createChat(memberIDs others: [String], groupName: String?,
                            group: Bool = false, apps: [String] = [],
-                           openGroup: Bool = false) async -> String? {
+                           openGroup: Bool = false, keys: [String: String] = [:]) async -> String? {
         guard let api, !myUserId.isEmpty else {
             loadError = "Couldn't determine your identity yet — try again in a moment."
             return nil
@@ -1503,7 +1498,7 @@ public final class ThreadStore: ObservableObject {
         ids.insert(myUserId)
 
         // Public keys for everyone in the thread (ourselves from the instance keypair).
-        var pubs = [myUserId: instance.userPub]
+        var pubs = keys.merging([myUserId: instance.userPub]) { $1 }
         for e in roster where ids.contains(e.user_id) { pubs[e.user_id] = e.public_key }
         guard ids.allSatisfy({ pubs[$0] != nil }) else {
             loadError = "Couldn't find a key for everyone selected."
@@ -1766,9 +1761,9 @@ public final class ThreadStore: ObservableObject {
     private func loadInviteBinds() -> [String: String] {
         (UserDefaults.standard.dictionary(forKey: inviteBindsKey) as? [String: String]) ?? [:]
     }
-    private func rememberInviteBindKey(uid: String, bindKey: String) {
+    func rememberInviteBindKey(uid: String, bindKey: String) {
         var m = loadInviteBinds()
-        m[uid] = bindKey
+        m[uid] = InviteCrypto.bindKeys(m[uid], adding: bindKey) // sent again: any of the links may be the one used
         UserDefaults.standard.set(m, forKey: inviteBindsKey)
     }
     private func verifyInviteBindings() {
@@ -1781,7 +1776,7 @@ public final class ThreadStore: ObservableObject {
             next[uid] = bindKey // keep + re-check every load
             if e.public_key.isEmpty { continue } // not keyed yet
             guard let mac = e.bind_mac, !mac.isEmpty else { continue } // pre-KT: unverifiable, not a failure
-            if !InviteCrypto.verifyBindMac(bindKeyB64: bindKey, pubB64: e.public_key, macB64: mac) {
+            if !InviteCrypto.verifyBindMac(anyOf: bindKey, pubB64: e.public_key, macB64: mac) {
                 monitor.recordAlert(kind: "key-substitution", key: uidToAlertKey(uid))
             }
         }
@@ -1968,16 +1963,14 @@ public final class ThreadStore: ObservableObject {
     /// wrap only to the public key the server has PUBLISHED for that user.
     /// An unseen/forged nudge is simply ignored — the joiner re-nudges.
     public func handleInstanceKeyNudge(userID: String) {
-        guard let api, let ikB64 = instanceKeyB64, !userID.isEmpty else { return }
+        guard let api, instanceKeyB64 != nil, !userID.isEmpty else { return }
+        let priv = instance.userPriv
         Task { [weak self] in
             let people = await api.roster()
             guard let target = people.first(where: { $0.user_id == userID && !$0.public_key.isEmpty }),
-                  let raw = Data(base64urlEncoded: ikB64) else { return }
+                  let raw = await api.spaceKeyNow(priv: priv) else { return }
             let pub = target.public_key
-            let wrapped = await Task.detached(priority: .userInitiated) {
-                try? ECIES.wrap(rawKey: raw, recipientPubB64: pub)
-            }.value
-            guard let wrapped else { return }
+            guard let wrapped = await Task.detached(priority: .userInitiated, operation: { try? ECIES.wrap(rawKey: raw, recipientPubB64: pub) }).value else { return }
             if await api.grantInstanceKey([["user_id": userID, "wrapped": wrapped]]) {
                 await self?.refresh() // the joiner may be new to our roster too
             }

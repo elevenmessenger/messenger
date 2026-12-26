@@ -74,6 +74,7 @@ struct LChatMacApp: App {
             WindowViewport {
                 RootView()
                     .modifier(MacWayInSheet())
+                    .modifier(MacSettingsOpener())
                     .environmentObject(app)
                     .environmentObject(appDelegate.gentleReminder)
             }
@@ -215,21 +216,11 @@ struct LChatMacApp: App {
 #endif
         }
         Settings {
-            TabView {
-                MacSettingsView()
-                    .tabItem { Label("General", systemImage: "gearshape") }
-                UpdatesSettingsView(updater: appDelegate.updaterController.updater)
-                    .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
-                MacAdvancedSettingsView()
-                    .tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
-            }
-            .environmentObject(app)
-            // ONE fixed frame for the whole Settings window, here on the
-            // TabView — per-pane frames made the window resize on every tab
-            // switch (and shrink-and-stick after visiting the short Updates
-            // pane). Panes size to fill; a grouped Form scrolls if it must.
-            .frame(width: 600, height: 560)
+            MacSettingsWindow(updater: appDelegate.updaterController.updater)
+                .environmentObject(app)
         }
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 860, height: 620)
     }
 }
 

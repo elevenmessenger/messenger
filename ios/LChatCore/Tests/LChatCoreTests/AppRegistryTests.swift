@@ -65,11 +65,10 @@ final class AppRegistryTests: XCTestCase {
     XCTAssertEqual(r.presentation("welcome"), .flow)
     XCTAssertEqual(r.presentation("todo"), .schema(companion: true))
     XCTAssertEqual(r.presentation("remind"), .schema(companion: true))
-    // Admin: a companion whose first view is its console (the Mac Chat|View
-    // / iOS opens-as-the-app fix); its Chat view is the read-only update
-    // stream, hence chatReadOnly.
+    // 🤖 Admin: only the read-only chat of what's new, whatever the space
+    // reports. Its pages are the app's own.
     XCTAssertEqual(r.presentation("admin"),
-                   .companion(defaultView: "interface", chatOnly: false, chatReadOnly: true))
+                   .companion(defaultView: "chat", chatOnly: true, chatReadOnly: true))
     // Takeover is the universal fallback: vault, and any unknown app.
     XCTAssertEqual(r.presentation("vault"), .takeover)
     XCTAssertEqual(r.presentation("mystery-app"), .takeover)

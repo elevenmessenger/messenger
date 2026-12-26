@@ -94,9 +94,8 @@ struct UpdatesSettingsView: View {
     var body: some View {
         // A bare checkbox + clickable label, per Mac preference conventions —
         // a grouped-form box around a single control is chrome with nothing
-        // to group. (The General pane keeps .grouped for now.) The TabView in
-        // LChatMacApp owns the Settings window's one fixed frame, so no size
-        // is pinned here.
+        // to group. (The General pane keeps .grouped for now.) No size
+        // is pinned here: MacSettingsWindow sizes every pane.
         Toggle("Automatically download and install updates", isOn: $automaticUpdates)
             .toggleStyle(.checkbox) // Settings-window convention — see MacSettingsView
             .onChange(of: automaticUpdates) { _, enabled in
