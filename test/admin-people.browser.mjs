@@ -36,7 +36,7 @@ const cases = {
     const all = await page.locator(".adminpage-main .adminrow:visible").allInnerTexts();
     assert.match(all[0], /Aoife[\s\S]*You[\s\S]*Admin/, "me first");
     assert.ok(all.findIndex((t) => t.includes("Bertille")) < all.findIndex((t) => t.includes("Zadie")), "then by name");
-    const search = page.getByLabel("Search people");
+    const search = page.locator(".adminsearch:visible");
     await search.fill("zadie");
     await gone(page, "Bertille Moss");
     assert.equal(await row(page, "Zadie Ashe").count(), 1);

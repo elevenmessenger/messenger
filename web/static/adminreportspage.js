@@ -6,6 +6,7 @@ import { h } from "/static/dom.js";
 import { avatarFace, head, repaint, row, rows } from "/static/adminrows.js";
 import { asker } from "/static/adminask.js";
 import { LOAD, LOG } from "/static/admintopics.js";
+import { STOPS } from "/static/adminlevelwords.js";
 import * as W from "/static/adminwords.js";
 import * as R from "/static/adminreportwords.js";
 
@@ -116,7 +117,10 @@ export function reportPage({ bridge, reload, redraw }) {
   };
   const level = (r, levels) => {
     const which = h("select", { "aria-labelledby": "adminask" }, levels.map((l) => h("option", { value: l.id }, l.name)));
-    ask("level", { title: "Access level to remove", yes: "Remove level from " + r.reported_name, danger: true, field: which },
+    // Under the question, while the one chosen is one they pay for.
+    const pays = (l) => (l.paying || []).includes(r.reported_id), said = h("span", { role: "status" });
+    (which.onchange = () => { said.textContent = pays(levels.find((l) => l.id === which.value)) ? STOPS : ""; })();
+    ask("level", { title: "Access level to remove", body: levels.some(pays) && said, yes: "Remove level from " + r.reported_name, danger: true, field: which },
       act(r, "demoted", () => bridge.removeFromLevel(which.value, r.reported_id), which));
   };
 

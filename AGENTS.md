@@ -397,9 +397,9 @@ Frontend module layout:
 - 🤖 `adminway.js` + `adminpage.js` — Admin as a page of its own over the chats, at
   `#admin` and `#admin/<topic>` (`admintopics.js`): the first is every way in and
   out, losing the role while it's open, and the frames only admins get; the second
-  is the page (lazy), showing `adminpanel.js` one topic at a time. Inside the
-  iPhone and Mac apps `openAdmin()` still opens the thread's panel. Browser suite:
-  `test/admin-page.browser.mjs`.
+  is the page (lazy), with a page of its own for each topic, below. Admin's own
+  chat still shows them all as one panel (`adminpanel.js`), and inside the iPhone
+  and Mac apps `openAdmin()` opens that. Browser suite: `test/admin-page.browser.mjs`.
 - 🤖 `adminoverview.js` + `adminpeoplepage.js` — two pages of Admin's own: what's
   waiting and who joined lately, and everyone in the space with a page each
   (`#admin/people/<id>`: make or undo an admin, remove, ban, cancel an invite).
@@ -431,6 +431,12 @@ Frontend module layout:
   `adminappsbridge.js`, where a bot's link is made in the browser. Admin's own
   chat, and the iPhone and Mac apps, still show `adminpanel.js`'s sections.
   Browser suite: `test/admin-apps.browser.mjs`.
+- 🤖 `adminlevelspage.js` — Admin's Access levels: the levels, a page for each
+  (`#admin/levels/level-<id>`, `members-<id>`, `price-<id>`), a new one, Stripe,
+  and the Donations and Contribute apps' own settings. Words and addresses in
+  `adminlevelwords.js` (pure, tested). `adminlevelsbridge.js` puts people in a
+  level and has its key wrapped to them, to someone this admin shares no chat
+  with too. Browser suite: `test/admin-levels.browser.mjs`.
 - 🤖 `sealedbranding.js` — the space's name, description, photo and contact, sealed
   or not (`docs/no-plaintext.md`), for everything that reads or changes them. Any
   admin can seal, unseal or change them, so each change starts from a fresh read

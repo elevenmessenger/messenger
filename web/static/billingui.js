@@ -142,7 +142,11 @@ export function levelPrice(t) {
 // moment — the server allows it for admins only). A minting admin who isn't a
 // member of the level DISCARDS the raw key after wrapping: curating a level
 // must not silently grant the curator read access to what it will gate.
-export async function ensureTierKeys(id) {
+//
+// keyOf gives someone's published key. The roster leaves out people this member
+// shares no chat with, and can be replaced at any moment, so Admin has its own.
+const rosterKey = (uid) => roster.find((x) => x.user_id === uid)?.public_key;
+export async function ensureTierKeys(id, keyOf = rosterKey) {
   await loadTiers();
   const level = tiers.find((t) => t.id === id);
   if (!level) return;
@@ -158,8 +162,8 @@ export async function ensureTierKeys(id) {
   }
   const grants = [];
   for (const uid of need) {
-    const e = roster.find((x) => x.user_id === uid && x.public_key);
-    if (e) grants.push({ user_id: uid, wrapped: await wrapThreadKey(b64, e.public_key) });
+    const pub = keyOf(uid);
+    if (pub) grants.push({ user_id: uid, wrapped: await wrapThreadKey(b64, pub) });
   }
   if (!grants.length) return; // a key that reached nobody must not be installed
   const r = await fetch(`/api/tiers/${encodeURIComponent(id)}/keys`, {

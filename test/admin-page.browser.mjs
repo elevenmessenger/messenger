@@ -38,15 +38,6 @@ async function tap({ ctx }, data, shut) {
   }, [data, shut]);
 }
 
-// what's in a panel: its headings, and how many things there are to use. Not
-// what the page has pages of its own for (admin-reports, admin-invites,
-// admin-settings and admin-apps.browser.mjs).
-const OWN = ["reports", "invites", "profile", "server", "apps"].map((t) => `[data-topic="${t}"]`).join();
-const inside = (page, root) => page.evaluate(([root, own]) => {
-  const its = (what) => [...document.querySelector(root).querySelectorAll(what)].filter((x) => !x.closest(own));
-  return { heads: its("h2").map((x) => x.textContent), uses: its("input, select, textarea, button").length };
-}, [root, OWN]);
-
 const openPanel = (page) => page.evaluate(async () => { const { verbs } = await import("/static/shellverbs.js"); await verbs.openThread(await verbs.resolveAppThread("admin")); });
 
 const cases = {
@@ -79,23 +70,16 @@ const cases = {
     await other.page.goto(SPACE + "/admin");
     await until("the old words", () => other.page.locator("#locked").isVisible());
   },
-  "nothing's missing": async () => {
-    const { page } = await person();
-    await openPanel(page);
-    await until("the panel", () => page.locator("#interface-pane .admin-group").count());
-    await sleep(1200);
-    const panel = await inside(page, "#interface-pane .admin-root");
-    await palette(page, "admin");
+  "every topic has a page of its own": async () => {
+    const { page, errors } = await person({ at: "#admin" });
     await at(page, "Overview");
-    await sleep(1200);
-    assert.deepEqual(await inside(page, ".adminpage .admin-root"), panel);
-    const seen = [];
     for (const t of TOPICS) {
       await link(page, t.title).click();
       await at(page, t.title);
-      seen.push(...await page.evaluate(() => [...document.querySelectorAll(".adminpage .admin-group")].filter((g) => g.offsetParent).map((g) => g.querySelector("h2").textContent)));
+      await until("something to use", () => page.locator(".adminpage-main :is(a.adminrow, button, input, select):visible").count());
     }
-    assert.deepEqual([...seen].sort(), [...panel.heads].sort(), "each section once");
+    assert.equal(await page.locator(".adminpage .admin-group").count(), 0, "none of it is the chat's panel");
+    assert.deepEqual(errors, []);
   },
   "a setting saves, and a half-written one is kept": async () => {
     const { page } = await person({ at: "#admin/profile" });
