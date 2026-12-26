@@ -1,5 +1,6 @@
-// 🤖 admin-notes.browser.mjs: tapping "What's new in …" opens Admin on its Chat
-// view with that note in it, once. In a real browser against a real space, with
+// 🤖 admin-notes.browser.mjs: Admin's own chat: what's new is posted there by
+// itself, tapping "What's new in …" opens it with that note in it, once, and its
+// Settings button goes to Admin's page. In a real browser against a real space, with
 // the real service worker handling the tap. Not part of `npm test`; run it when
 // the service worker, the Admin app or opening a chat changes:
 //
@@ -58,7 +59,7 @@ async function person({ role = "admin", at = "" } = {}) {
     await until("connected", () => page.evaluate(async () => (await import("/static/shellstate.js")).ws?.readyState), (s) => s === 1);
   };
   await load(at);
-  return { ctx, page, errors, rota: thread_id, load };
+  return { ctx, page, errors, id: user_id, kp, rota: thread_id, load };
 }
 // tap: what the service worker does with a push, and then with a tap on it. A
 // browser only lets a worker bring a page forward for a real tap, so that one
@@ -95,13 +96,22 @@ const openAdmin = (page) => page.evaluate(async () => {
   const { verbs } = await import("/static/shellverbs.js");
   await verbs.openThread(await verbs.resolveAppThread("admin"));
 });
-// there: on Admin's Chat view, the note visible, and still one of it later.
+// there: in Admin's chat, the note visible, and still one of it later.
 async function there(page, id) {
-  await until("Admin's Chat view", () => view(page), (v) => v === "admin chat");
+  await until("Admin's chat", () => view(page), (v) => v === "admin");
   await until("the note", () => copies(page, id), (n) => n === 1);
-  assert.equal(await page.locator("#app-pane .msg").filter({ hasText: words(id) }).isVisible(), true);
+  await until("it's shown", () => page.locator("#app-pane .msg").filter({ hasText: words(id) }).isVisible()); // a chat is hidden until it has settled
   await sleep(1200);
   assert.equal(await copies(page, id), 1, "one copy");
+}
+
+// knock: somebody asks to join with a link. Each from an address of their own,
+// since the space only takes a few an hour from one.
+let knocks = 0;
+async function knock(link, who) {
+  const kp = await C.generateUserKeypair(), blob = await C.sealForPub(who.kp.publicKey, { name: "Ines", note: "" });
+  const r = await fetch(`${SPACE}/api/join-link/${link}/knock`, { method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": "192.0.2." + ++knocks }, body: JSON.stringify({ public_key: kp.publicKey, blobs: [{ admin_id: who.id, blob }] }) });
+  assert.equal(r.status, 200);
 }
 
 const cases = {
@@ -115,7 +125,7 @@ const cases = {
   "opened Admin since the update, without seeing the note": async () => {
     const who = await person(), id = notes.at(-1).id;
     await openAdmin(who.page);
-    await until("settings", () => view(who.page), (v) => v === "admin interface");
+    await until("Admin's chat", () => view(who.page), (v) => v === "admin");
     await sleep(800); // everything is marked as seen
     await tap(who, id);
     await there(who.page, id);
@@ -135,23 +145,129 @@ const cases = {
   "Eleven was closed with Admin open": async () => {
     const who = await person(), id = notes.at(-1).id;
     await openAdmin(who.page);
-    await until("settings", () => view(who.page), (v) => v === "admin interface");
+    await until("Admin's chat", () => view(who.page), (v) => v === "admin");
     await who.page.goto("about:blank");
     await who.load("#notes=" + id);
     await there(who.page, id);
   },
-  "opened any other way, Admin still starts on its settings": async () => {
+  "what's new is there before anyone looks": async () => {
+    const who = await person(), { page } = who, [old, mid, last] = notes.slice(-3).map((n) => n.id);
+    const admin = await page.evaluate(async () => (await import("/static/shellverbs.js")).verbs.resolveAppThread("admin"));
+    const count = () => execFileSync("sqlite3", [space.dir + "/space.db", ".timeout 3000", `SELECT count(*) FROM messages WHERE thread_id='${admin}'`]).toString().trim();
+    // This browser did it for an earlier version, which didn't have the last two:
+    // what it wrote today is taken away again.
+    await openAdmin(page);
+    await until("the first visit noted", count, (n) => n === "1");
+    execFileSync("sqlite3", [space.dir + "/space.db", ".timeout 3000", `DELETE FROM messages WHERE thread_id='${admin}'`]);
+    await page.evaluate((t) => localStorage.setItem("lchat_active", t), who.rota);
+    await page.evaluate(async ([admin, ids]) => {
+      const { emitAppEvent } = await import("/static/apps.js");
+      await emitAppEvent(admin, { type: "admin.baseline", ids });
+      localStorage.setItem("lchat_admin_notes", "an earlier one");
+    }, [admin, notes.slice(0, -2).map((n) => n.id)]);
+    await until("the earlier one", count, (n) => n === "1");
+    await who.load();
+    await until("both posted", count, (n) => n === "3");
+    assert.notEqual(await view(page), "admin", "with another chat on screen");
+    assert.equal(await page.evaluate(async (id) => !!(await import("/static/shellstate.js")).unread[id], admin), false, "news doesn't light the dot");
+    await page.locator("#thread-list").getByText("Admin", { exact: true }).click();
+    for (const id of [mid, last]) await there(page, id);
+    assert.equal(await copies(page, old), 0);
+    // They're found there the next time, and nothing is read after that until
+    // the space is updated.
+    await who.load();
+    await until("looked", () => page.evaluate(() => localStorage.getItem("lchat_admin_notes")), (m) => m !== "an earlier one");
+    let read = 0;
+    page.on("request", (r) => { if (r.url().includes("/api/messages") && r.url().includes(admin) && r.url().endsWith("limit=200") && !r.url().includes("after=")) read++; });
+    await page.evaluate((t) => localStorage.setItem("lchat_active", t), who.rota); // opening it would read it anyway
+    await who.load();
+    await sleep(2500);
+    assert.equal(read, 0);
+    await openAdmin(page);
+    await until("Admin's chat", () => view(page), (v) => v === "admin");
+    await sleep(1500);
+    assert.equal(count(), "3");
+  },
+  "an admin's two browsers post it twice, and it's shown once": async () => {
     const who = await person(), { page } = who, id = notes.at(-1).id;
     await tap(who, id);
     await there(page, id);
+    await page.evaluate(async (note) => {
+      const { emitAppEvent } = await import("/static/apps.js"), s = await import("/static/shellstate.js"), { changelogParagraphs } = await import("/static/format.js");
+      await emitAppEvent(s.activeId, { type: "admin.note", id: note.id, text: changelogParagraphs(note.text).join("\n\n") });
+    }, notes.at(-1));
+    await sleep(500);
+    assert.equal(await copies(page, id), 1);
+    await who.load();
+    await openAdmin(page);
+    await there(page, id);
+  },
+  "its Settings button": async () => {
+    const who = await person(), { page } = who;
+    const settings = page.getByRole("button", { name: "Settings", exact: true });
+    assert.equal(await settings.count(), 0, "not in an ordinary chat");
+    await openAdmin(page);
+    await until("Admin's chat", () => view(page), (v) => v === "admin");
+    assert.equal(await page.locator("#view-toggle").count(), 0, "nothing to switch to");
+    assert.equal(await page.locator(".admin-root").count(), 0, "and no panel");
+    await page.getByText("What’s new in Eleven is posted here, along with new reports and requests to join.").waitFor();
+    await settings.press("Enter");
+    await page.locator(".adminpage h1").first().waitFor();
+    await page.goBack();
+    await until("back", () => page.locator(".adminpage").count(), (n) => n === 0);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "admin-settings");
     await page.locator("#thread-list").getByText("Rota", { exact: true }).click();
     await until("Rota", () => view(page), (v) => v === "chat");
-    await page.locator("#thread-list").getByText("Admin", { exact: true }).click();
-    await until("settings", () => view(page), (v) => v === "admin interface");
-    await tap(who, id);
-    await there(page, id);
-    await openAdmin(page); // from the chat it's already on
-    await until("settings", () => view(page), (v) => v === "admin interface");
+    assert.equal(await settings.count(), 0);
+    // It goes when they stop being an admin.
+    await openAdmin(page);
+    await settings.waitFor();
+    await post(`/api/admin/users/${who.id}/role`, { role: "member" }, true);
+    await until("the button's gone", () => settings.count(), (n) => n === 0);
+    assert.deepEqual(who.errors, []);
+  },
+  "a line for whoever's asking to join": async () => {
+    const who = await person(), { page } = who;
+    const { id: link } = await post("/api/admin/join-links", { label: "Basses" }, true);
+    const admin = await page.evaluate(async () => (await import("/static/shellverbs.js")).verbs.resolveAppThread("admin"));
+    const lit = () => page.evaluate(async (id) => !!(await import("/static/shellstate.js")).unread[id], admin);
+    const open = (id) => page.evaluate(async (id) => (await import("/static/shellverbs.js")).verbs.openThread(id), id);
+    const line = page.locator("#app-pane .msg", { hasText: "asking to join." });
+    const count = () => +execFileSync("sqlite3", [space.dir + "/space.db", ".timeout 3000", `SELECT count(*) FROM messages WHERE thread_id='${admin}'`]);
+    await open(admin);
+    await until("the first visit noted", count, (n) => n === 1); // admin.baseline
+    await open(who.rota);
+    await knock(link, who);
+    await until("the dot", lit);
+    await knock(link, who);
+    await until("one line for both", count, (n) => n === 2);
+    await knock(link, who);
+    await sleep(4500);
+    assert.equal(count(), 2, "none while that one's unread");
+    // The dot is there after a reload too, and goes when they've been looked at.
+    await who.load();
+    await until("still lit", lit);
+    await open(admin);
+    await until("the line", () => line.count(), (n) => n === 1);
+    assert.match(await line.innerText(), /2 people are asking to join\./);
+    await until("read", lit, (l) => !l);
+    await open(who.rota);
+    await knock(link, who);
+    await until("lit again", lit);
+    await until("another line", count, (n) => n === 3);
+    await open(admin);
+    await until("how many", () => line.last().innerText(), (t) => t.includes("4 people are asking to join."));
+    await line.last().getByRole("button", { name: "See who" }).click();
+    const invites = () => until("Invites and links", () => page.locator(".adminpage-main h1").first().innerText(), (t) => t === "Invites and links");
+    await invites();
+    // Written while they're looking at the requests: it's been seen.
+    await who.load("#admin/invites");
+    await invites();
+    await knock(link, who);
+    await until("a third", count, (n) => n === 4);
+    await sleep(500);
+    assert.equal(await lit(), false);
+    assert.deepEqual(who.errors, []);
   },
   "on a phone": async () => {
     const who = await person(), id = notes.at(-1).id;

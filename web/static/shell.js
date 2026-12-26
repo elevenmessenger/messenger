@@ -161,9 +161,9 @@ import { loadTiers, applyTiers, setTierShown, subscribeToLevel, cancelLevelSub, 
 import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, maybeStartWelcome, openSetupQuickForm } from "/static/onboardingui.js";
 import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
-import { initialThreadId, openInitialMessageLink, openInitialNotes, forgetTap, listenForTaps } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
+import { initialThreadId, openInitialMessageLink, openInitialNotes, listenForTaps } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
 import { checkForUpdate, hasUnsentDraft, openLater, startAgain, started, orLater, fetchMissing } from "/static/comeback.js"; // after a dropped connection, or for a newer version
-import { openAdmin, closeAdmin, startAdmin, adminFrame, adminRoleChecked, readingReports, stillWaiting } from "/static/adminway.js"; // Admin: the page, and the frames only admins get
+import { openAdmin, closeAdmin, startAdmin, adminFrame, adminChatOpened, adminRoleChecked, lineRead, openFromLine, paintSettingsButton, stillWaiting } from "/static/adminway.js"; // Admin: the page, and the frames only admins get
 import { wireMediaView, openMediaView, closeMediaView, mediaInvalidate, mediaModerationChanged } from "/static/mediaview.js"; // Media/Links/Docs overlay
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
@@ -351,6 +351,7 @@ const CHIP_RUNNERS = {
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
   open_thread: (a) => (openThreadById(a.thread), null),
+  open_admin: (a) => openFromLine(a.topic),
   // Open a bot-created view in this chat (docs/views.md): pins the view's
   // panel above the feed from state already folded here. Returns the in-place
   // line when the view isn't in the fold (yet) — never throws.
@@ -2192,10 +2193,10 @@ async function applyThreads(r) {
         // sent it, or replying elsewhere means you read it), and app events
         // only light it if the app says so. A silent app event neither lights
         // nor clears — an earlier lit dot stays lit, matching the live path.
-        // 🤖 Admin's line about a report is written by whichever of its admin's
-        // browsers is open, so there "your own" still counts as unread.
-        if (t.id !== activeId && !stillWaiting(t.id)) {
-          if ((t.last_at || 0) <= readMarks[t.id] || (ownMessage(payload, myUserId, session.name) && payload.type !== "admin.report")) {
+        // 🤖 Admin's lines about reports and requests are written by whichever of
+        // its admin's browsers is open, so there "your own" still counts as unread.
+        if (t.id !== activeId && !stillWaiting(t.id, payload.type)) {
+          if ((t.last_at || 0) <= readMarks[t.id] || (ownMessage(payload, myUserId, session.name) && !/^admin\.(report|ask)$/.test(payload.type))) {
             unread[t.id] = false;
           } else if (payload.type === "reaction" || payload.type === "threadconvert") {
             // Someone reacting, or tidying a chain into a thread, never lights
@@ -3629,6 +3630,7 @@ function paintViewToggle(id) {
   const menuWrap = document.getElementById("thread-menu-wrap");
   let toggle = document.getElementById("view-toggle");
   const owner = threadApp[id];
+  paintSettingsButton(id);
   // Only a companion app-thread has more than one view to switch between; a
   // takeover app (no chatMessage) owns the whole surface, and a chat-only app
   // (the setup conversation) has just its chat — neither gets a toggle.
@@ -3799,7 +3801,6 @@ function refreshGroupAppsUI(id) {
 }
 
 async function openThread(id) {
-  forgetTap(id);
   closeAdmin(); // going to a chat leaves Admin, if it's open
   closeMediaView(); // navigating threads dismisses any open Media/Links/Docs overlay (no-op if none is open)
   // The space thread has no chat surface — a stray navigation to it (an old
@@ -3852,6 +3853,8 @@ async function openThread(id) {
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
   span.phase("chrome");
+
+  adminChatOpened(id);
 
   // A personal app-thread (chat or interface view) or a chat-app thread renders
   // full-pane (no original feed / composer). An app-thread defaults to its chat
@@ -6685,6 +6688,8 @@ function foldAppEventBubble(threadId, ownerApp, event, meta) {
   const line = owner && owner.chatMessage ? owner.chatMessage(event) : null;
   const text = typeof line === "string" ? line : line && line.text;
   if (!text) return;
+  // Posted by two of somebody's browsers at once: the first is enough.
+  if (line.once && ((appStateFor(threadId, "chat") || {}).msgs || []).some((m) => m.text === text && m.uid === "app:" + ownerApp)) return;
   foldHostEvent(
     threadId,
     "chat",
@@ -6695,6 +6700,7 @@ function foldAppEventBubble(threadId, ownerApp, event, meta) {
       uid: "app:" + ownerApp,
       ts: event.ts || (meta && meta.ts) || Date.now(),
       action: typeof line === "object" && !!line.action,
+      actions: line.actions,
     },
     meta,
   );
@@ -6827,7 +6833,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     renderMiniApp(id, "chat", pane); // Chat view
     if (iface) {
       iface.textContent = "";
-      renderMiniApp(id, ownerApp, iface); // Interface view
+      if (!appChatOnly(ownerApp)) renderMiniApp(id, ownerApp, iface); // Interface view
     }
     applyAppThreadView(id);
     if (span) span.phase("render");
@@ -7556,7 +7562,7 @@ function connectWS() {
       const at = threads.find((x) => x.id === tid);
       if (at) at.last_at = msg.created_at || Math.floor(Date.now() / 1000);
       // Watching the app live counts as reading — advance the synced watermark.
-      if ((tid === activeId && document.hasFocus()) || readingReports(tid)) markThreadRead(tid);
+      if ((tid === activeId && document.hasFocus()) || lineRead(tid, payload.type)) markThreadRead(tid);
       renderThreadList();
       return;
     }

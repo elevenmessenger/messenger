@@ -38,7 +38,7 @@ async function tap({ ctx }, data, shut) {
   }, [data, shut]);
 }
 
-const openPanel = (page) => page.evaluate(async () => { const { verbs } = await import("/static/shellverbs.js"); await verbs.openThread(await verbs.resolveAppThread("admin")); });
+const openChat = (page) => page.evaluate(async () => { const { verbs } = await import("/static/shellverbs.js"); await verbs.openThread(await verbs.resolveAppThread("admin")); });
 
 const cases = {
   "every way in": async () => {
@@ -225,15 +225,21 @@ const cases = {
   },
   "no longer an admin, with Admin's own chat open": async () => {
     const boss = await member(), who = await person(), { page } = who;
-    const role = (r) => post(`/api/admin/users/${who.id}/role`, { role: r }, boss.token);
-    await report(who, "something private");
-    await openPanel(page);
-    await until("it's there", () => page.getByText("something private").isVisible());
+    const role = (r) => post(`/api/admin/users/${who.id}/role`, { role: r }, boss.token), settings = page.locator("#admin-settings");
+    await openChat(page);
+    await settings.waitFor();
+    // A real report's line comes once for however many there are at once, and
+    // another case may have just had it. Or it may land here as well: the last.
+    await page.evaluate(async () => (await import("/static/apps.js")).emitAppEvent((await import("/static/shellstate.js")).activeId, { type: "admin.report", n: 1 }));
+    const see = page.getByRole("button", { name: "See the report" }).last();
+    await see.waitFor();
     await role("member");
-    await until("told", () => page.locator("#interface-pane").getByText(GONE).isVisible());
-    assert.equal(await page.evaluate(() => document.body.textContent.includes("something private")), false);
+    await until("no Settings", () => settings.count(), (n) => n === 0);
+    await see.click();
+    await until("told", () => page.locator(".chatapp-feed").getByText(GONE).isVisible());
+    assert.equal(await page.locator(".adminpage").count(), 0);
     await role("admin");
-    await until("back", () => page.getByText("something private").isVisible());
+    await settings.waitFor();
   },
   "no longer an admin, and heard only on reconnecting": async () => {
     const who = await person({ at: "#admin/reports" }), { page } = who;

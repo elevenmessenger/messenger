@@ -14,12 +14,15 @@ import { openAppThread } from "/static/apps.js";
 import { injectStyles } from "/static/appmount.js";
 import { h } from "/static/dom.js";
 import { ICON_CHEVRON_LEFT } from "/static/icons.js";
+import { notesInChat } from "/static/adminchat.js";
 import { fetchFiles } from "/static/lazyparts.js";
+import { adminAuth } from "/static/peoplebridge.js";
 import { session, roster, myUserId, threadApp, threadKeys, activeId, unread, ws } from "/static/shellstate.js";
 import { verbs } from "/static/shellverbs.js";
 import { GONE, LOAD, placeIn } from "/static/admintopics.js";
 
 const CHATS = "Back to chats";
+const SETTINGS = "Settings";
 
 // A trip to Stripe leaves the page, and comes back to the chats (shell.js's
 // completeOAuthReturn). stripe is how it ended, until Access levels has said so.
@@ -84,7 +87,34 @@ export function startAdmin() {
   if (window.__lchatEmbed) return;
   window.addEventListener("popstate", follow);
   document.addEventListener("visibilitychange", () => shown && shown.seen());
+  // What's new is in Admin's chat before anyone looks, once there's nothing
+  // better to do.
+  (window.requestIdleCallback || setTimeout)(() => adminChatOpened(adminThread()));
   return follow();
+}
+
+// adminChatOpened: Admin's own chat. On the web it's what's new, and a line for
+// each report and request to join; the settings are on the page, a button away.
+export function adminChatOpened(id) {
+  if (window.__lchatEmbed || !id || id !== adminThread() || !verbs.isAdmin()) return;
+  notesInChat(id).catch(() => {}); // the next time it's opened
+}
+
+export function paintSettingsButton(id) {
+  const want = !window.__lchatEmbed && !!id && id === adminThread() && verbs.isAdmin();
+  const button = document.getElementById("admin-settings");
+  if (!want || button) return want || !button ? undefined : button.remove();
+  injectStyles("adminsettings", ".admin-settings { flex: none; min-height: 34px; padding: 6px 14px; font-size: 14px; background: var(--bubble-them); color: var(--ink); } .admin-settings:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }");
+  const menu = document.getElementById("thread-menu-wrap");
+  menu.before(h("button", { type: "button", id: "admin-settings", class: "admin-settings", onclick: () => openAdmin() }, SETTINGS));
+}
+
+// openFromLine: the button on one of that chat's lines. What it hands back is
+// said under the line.
+export function openFromLine(topic) {
+  if (!verbs.isAdmin()) return GONE;
+  openAdmin(topic);
+  return null;
 }
 
 // PARTS is everything the page is made of that the chats haven't loaded
@@ -96,6 +126,7 @@ export function startAdmin() {
 // message that's being edited. A fetch that failed can be made again, and the
 // import then finds the files in the browser's cache.
 export const PARTS = ["adminappsbridge", "adminappspage", "adminappswords", "adminask", "adminbotspage", "adminlevelsbridge", "adminlevelspage", "adminlevelwords", "adminlinkspage", "adminlinkwords", "adminoverview", "adminpage", "adminpanel", "adminpanel-joinlinks", "adminpanel-levels", "adminpanel-reports", "adminpeoplepage", "adminprofilepage", "adminreportspage", "adminreportwords", "adminrows", "adminserverpage", "adminspacewords", "adminwords", "aimodels", "contribute-ui", "invitelink"];
+const GATHER = 3000;
 const QUIET = 20_000; // how long to go without hearing anything before saying so
 
 // follow makes the page match the address.
@@ -138,7 +169,7 @@ function putUp() {
   body.append(page);
   // Admin's own chat is where the release notes and the dot for a new report
   // go, so it has to be there even for an admin who only ever uses this page.
-  Promise.resolve(verbs.resolveAppThread("admin")).catch(() => {});
+  Promise.resolve(verbs.resolveAppThread("admin")).then(adminChatOpened).catch(() => {});
 }
 
 function takeDown() {
@@ -163,29 +194,37 @@ function say(text, again) {
 
 // adminRoleChecked: the list of people has just been read again, and it says
 // who is an admin. Someone who no longer is loses the page and the reports it
-// had opened, and so does Admin's own chat if that's the one on screen.
+// had opened, and Admin's own chat its button, or the panel in the apps.
 export function adminRoleChecked() {
   const me = roster.find((e) => e.user_id === myUserId);
   if (!me) return; // not read yet, or not this person's list
   const admin = me.role === "admin";
   if (page && admin === (told === GONE)) admin ? follow() : say(GONE);
-  const panel = document.querySelector("#thread-view .admin-root");
   if (shown) shown.people(); // someone may have joined, left, or become an admin
-  if (panel && threadApp[activeId] === "admin" && !!panel.querySelector(".admin-gone") === admin) verbs.renderActiveSurfaces();
+  paintSettingsButton(activeId);
+  const panel = document.querySelector("#thread-view .admin-root"); // only in the apps
+  if (panel && !!panel.querySelector(".admin-gone") === admin) verbs.renderActiveSurfaces();
 }
 
 // The dot on Admin's chat, for what an admin hasn't looked at. waiting is what
-// lit it; a dot from before this page was loaded is for a report, the only one
-// that leaves a line there (apps/admin.js).
+// lit it; a dot from before this page was loaded is for what the last line there
+// is about.
 const waiting = new Set();
-// stillWaiting: a request to join leaves no line, so reading the list of chats
-// again mustn't put its dot out.
-export const stillWaiting = (id) => waiting.size > 0 && !!unread[id] && id === adminThread();
+const LINES = { "admin.report": "reports", "admin.ask": "invites" }; // apps/admin.js
+let lastLine = "reports";
+// stillWaiting: the list of chats has been read again, and type is the last
+// thing in this one. A line is written a little after its dot is lit, and only
+// by a window someone can see, so that mustn't put the dot out.
+export function stillWaiting(id, type) {
+  if (id !== adminThread()) return false;
+  lastLine = LINES[type] || lastLine;
+  return waiting.size > 0 && !!unread[id];
+}
 function light(topic) {
   const id = adminThread();
   if (!id || id === activeId || looking(topic)) return;
   if (!unread[id]) waiting.clear(); // read since, here or on another device
-  else if (!waiting.size) waiting.add("reports");
+  else if (!waiting.size) waiting.add(lastLine);
   waiting.add(topic);
   unread[id] = true;
   verbs.renderThreadList();
@@ -193,15 +232,18 @@ function light(topic) {
 
 // looking: this topic is on screen, in a window someone can see.
 const looking = (topic) => !!shown && shown.topic() === topic && document.visibilityState === "visible";
-// readingReports: a line in Admin's chat about a report is read already when
-// Reports is on screen, unless someone asking to join is still to be seen.
-export const readingReports = (id) => id === adminThread() && looking("reports") && !waiting.has("invites");
+// lineRead: a line in Admin's chat is read already when what it's about is on
+// screen, unless something else there is still to be seen.
+export function lineRead(id, type) {
+  const topic = LINES[type];
+  return !!topic && id === adminThread() && looking(topic) && ![...waiting].some((t) => t !== topic);
+}
 
 // topicRead: adminpage.js has drawn this topic, so what's in it has been seen.
 export function topicRead(topic) {
   const id = adminThread();
   if (!looking(topic) || !id || !unread[id]) return;
-  if (!waiting.size) waiting.add("reports");
+  if (!waiting.size) waiting.add(lastLine);
   if (!waiting.delete(topic) || waiting.size) return;
   unread[id] = false;
   verbs.markThreadRead(id); // and on their other devices
@@ -234,6 +276,7 @@ export function adminFrame(msg) {
     // either frame repaints an open queue.
     if (!verbs.isAdmin()) return true;
     if (msg.type === "join_requested") {
+      askLine();
       light("invites");
       banner("Someone asked to join", "Their request is waiting in the Admin app.", "invites");
     }
@@ -251,18 +294,35 @@ export function adminFrame(msg) {
   // FRAME drives the dot and the hidden-tab banner — a self-posted bubble can't
   // light your own dot — and one visible session writes the durable line into
   // the Admin stream. Fully closed apps are covered by the plaintext push.
-  const id = adminThread();
   light("reports");
   const n = Number(msg.n) || 1;
   banner("New report", n > 1 ? `${n} reports are waiting for review.` : "A report is waiting for review.", "reports");
-  // Two visible devices of the same admin could both write the line — a rare,
-  // benign duplicate in a personal stream; the dot logic above is per-device
-  // and immune.
-  if (id && document.visibilityState === "visible" && threadKeys[id] && ws && ws.readyState === WebSocket.OPEN) {
-    const payload = { type: "admin.report", n, name: session.name || "", uid: myUserId, ts: Date.now() };
-    encrypt(threadKeys[id], payload)
-      .then((blob) => ws.send(JSON.stringify({ type: "msg", thread_id: id, blob })))
-      .catch(() => {});
-  }
+  writeLine("admin.report", n).catch(() => {});
   return true;
+}
+
+// writeLine: two visible devices of the same admin could both write it — a rare,
+// benign duplicate in a personal stream; the dot is per-device and immune.
+async function writeLine(type, n) {
+  const id = adminThread();
+  if (!id || document.visibilityState !== "visible" || !threadKeys[id]) return false;
+  const blob = await encrypt(threadKeys[id], { type, n, name: session.name || "", uid: myUserId, ts: Date.now() });
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  ws.send(JSON.stringify({ type: "msg", thread_id: id, blob }));
+  return true;
+}
+
+// askLine: someone has asked to join. Each request is a frame of its own, so it
+// waits a moment and writes one line for however many are waiting by then. None
+// while the last one is still unread: that already says so.
+let asking = 0;
+let asked = false;
+function askLine() {
+  if (asking || (asked && unread[adminThread()])) return;
+  asking = setTimeout(async () => {
+    asking = 0;
+    const r = await fetch("/api/admin/join-requests", { headers: adminAuth() }).catch(() => null);
+    const n = r && r.ok ? ((await r.json().catch(() => ({}))).requests || []).length : 0;
+    asked = n > 0 && (await writeLine("admin.ask", n).catch(() => false));
+  }, GATHER);
 }

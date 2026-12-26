@@ -1,6 +1,7 @@
 // 🤖 adminbrowser.mjs: what the browser suites for Admin share: a space of
 // their own, people in it, and a few things to do on the page
 // (admin-page.browser.mjs says how to run one).
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as C from "../web/static/crypto.js";
@@ -55,6 +56,7 @@ export async function browse(member, { at = "", name = "Sam", size = { width: 12
   who.ctx = await browser.newContext({ viewport: size, ...(ENGINE === "chromium" && { permissions: ["notifications"] }), ...opts });
   const page = who.page = await who.ctx.newPage();
   who.errors = [];
+  mine.getStore()?.push(page);
   // Firefox reports what a page was still fetching when it's left.
   page.on("pageerror", (e) => (ENGINE === "firefox" && e.message.startsWith("NetworkError")) || who.errors.push(e.message));
   await page.goto(SPACE + "/api/version");
@@ -120,6 +122,13 @@ export async function embedded(who, at) {
 
 const browser = await engine.launch({ executablePath: (ENGINE === "chromium" && process.env.LCHAT_CHROMIUM) || undefined });
 
+// What was on screen when a case failed: some only fail once in a great many runs.
+const mine = new AsyncLocalStorage(); // the pages of the case that's running
+const onScreen = async (page) => {
+  const text = await page.evaluate(() => (document.querySelector(".adminpage") || document.body).innerText).catch((e) => e.message);
+  return `\n      ${page.url()}\n      ${text.replace(/\s+/g, " ").slice(0, 700)}`;
+};
+
 // run the cases, three at a time, or take the pictures instead.
 export async function run(cases, pictures) {
   let failed = 0;
@@ -133,7 +142,11 @@ export async function run(cases, pictures) {
       const worker = async () => {
         for (let next; (next = waiting.shift());) {
           const [name, run] = next;
-          try { await run(); console.log("PASS  " + name); } catch (e) { failed++; console.log("FAIL  " + name + "\n      " + e.message); }
+          const pages = [];
+          try { await mine.run(pages, run); console.log("PASS  " + name); } catch (e) {
+            failed++;
+            console.log("FAIL  " + name + "\n      " + e.message + (await Promise.all(pages.map(onScreen))).join(""));
+          }
         }
       };
       await Promise.all([worker(), worker(), worker()]);
