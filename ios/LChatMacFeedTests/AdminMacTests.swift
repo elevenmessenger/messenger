@@ -24,11 +24,15 @@ final class AdminMacTests: MacScreenTestCase {
     override func tearDown() async throws {
         window?.close()
         window = nil
-        if let app, let chat = app.chats.first(where: { $0.url.contains("127.0.0.1") || $0.url.contains("localhost") }) { app.remove(chat) }
+        forget()
         UserDefaults.standard.removeObject(forKey: "admin_spaces")
         app = nil
     }
 
+    /// The made-up spaces, this test's and any that another one left.
+    private func forget() {
+        for chat in app?.chats ?? [] where chat.url.contains("127.0.0.1") || chat.url.contains("localhost") { app.remove(chat) }
+    }
     private func get(_ path: String) async throws -> String {
         let (data, _) = try await URLSession.shared.data(from: XCTUnwrap(URL(string: space + path)))
         return String(decoding: data, as: UTF8.self)
@@ -343,6 +347,7 @@ final class AdminMacTests: MacScreenTestCase {
             await pause(0.1)
         }
         guard app != nil else { return XCTFail("no main window") }
+        forget()
         NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua)
         let before = Set(NSApp.windows.map(ObjectIdentifier.init))
         MacSettingsRoute.shared.show(.general)

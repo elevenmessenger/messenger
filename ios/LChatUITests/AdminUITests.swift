@@ -9,7 +9,8 @@ import XCTest
     private var look: String { ProcessInfo.processInfo.environment["LOOK"] ?? "light" }
 
     func testAnAdminSeesToTheirSpace() async throws {
-        continueAfterFailure = false
+        // Over an older server, all that's different, not only the first.
+        continueAfterFailure = ProcessInfo.processInfo.environment["OLDER"] != nil
         try XCTSkipIf(space.isEmpty, "Run ./tools/dev test admin.")
         app.launchEnvironment = ["LCHAT_DEV_JOIN": try await get("/link"), "LCHAT_HOME_BASE": space]
         if look == "dark" { app.launchEnvironment["LCHAT_TEST_DARK"] = "1" }

@@ -46,12 +46,15 @@ struct AdminUserRow: Decodable {
     var named_in: Int?
     var joins_as_admin: Bool?
 
-    /// Opens the names and works out who invited whom.
-    static func open(_ rows: [AdminUserRow], key: GroupKey?, nicknames: [String: NicknameEntry], me: String) -> [AdminPerson] {
+    /// Opens the names and works out who invited whom. `known` is who the app
+    /// can name already: a space older than #1871 sends no names here, nor photos
+    /// or keys, so anyone not in it is "Someone" there.
+    static func open(_ rows: [AdminUserRow], key: GroupKey?, nicknames: [String: NicknameEntry], known: [RosterEntry] = [], me: String) -> [AdminPerson] {
+        let known = Dictionary(known.map { ($0.user_id, $0) }, uniquingKeysWith: { a, _ in a })
         var people = rows.map { r -> AdminPerson in
             var p = AdminPerson(id: r.id)
             let opened = (r.label_blob ?? "").isEmpty ? nil : try? key?.decryptString(blob: r.label_blob!)
-            p.label = [opened, r.label].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            p.label = [opened, r.label, known[r.id]?.label].compactMap { $0 }.first { !$0.isEmpty } ?? ""
             p.joined = r.joined ?? false
             p.name = Nicknames.displayName(nicknames[r.id], label: p.label)
             if p.name.isEmpty, p.joined { p.name = AdminWords.someone }
@@ -61,8 +64,8 @@ struct AdminUserRow: Decodable {
             p.isAdmin = r.role == "admin"
             p.isAgent = r.is_agent ?? false
             p.isHook = r.kind == "webhook"
-            p.avatar = r.avatar
-            p.publicKey = r.public_key ?? ""
+            p.avatar = r.avatar ?? known[r.id]?.avatar
+            p.publicKey = r.public_key ?? known[r.id]?.public_key ?? ""
             p.invitedBy = r.invited_by ?? ""
             p.joinedVia = r.joined_via ?? ""
             p.namedIn = r.named_in ?? 0

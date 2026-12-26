@@ -120,12 +120,12 @@ public final class AdminModel: ObservableObject {
             return
         }
         let key = store.instanceKey().flatMap { try? GroupKey(base64url: $0) }
-        let names = store.nicknames, me = store.myUserId, priv = store.instance.userPriv, pq = store.instance.userPqPriv
+        let names = store.nicknames, known = store.roster, me = store.myUserId, priv = store.instance.userPriv, pq = store.instance.userPqPriv
         // Hundreds of names to open, so not while the page is being drawn.
         // A report's words never change, so they're only opened once.
         let read = Dictionary(reports.map { ($0.id, $0.content) }, uniquingKeysWith: { a, _ in a }).compactMapValues { $0 }
         let opened = await Task.detached(priority: .userInitiated) {
-            (AdminUserRow.open(rows, key: key, nicknames: names, me: me), requests.map { Self.open($0, priv: priv, pq: pq) },
+            (AdminUserRow.open(rows, key: key, nicknames: names, known: known, me: me), requests.map { Self.open($0, priv: priv, pq: pq) },
              filed.map { $0.opened(read[$0.id], priv: priv, pq: pq) })
         }.value
         guard mine == turn else { return }
