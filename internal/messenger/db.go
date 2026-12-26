@@ -2364,6 +2364,9 @@ type Tier struct {
 	Mine    bool     `json:"mine,omitempty"`
 	Wrapped string   `json:"wrapped,omitempty"`
 	Have    []string `json:"have,omitempty"`
+	// Needs: the public key of each member still without a copy, for whoever
+	// has one to hand on (levelkeys.go).
+	Needs map[string]string `json:"needs,omitempty"`
 	// KeyLost: the key was minted but every holder is gone — unrecoverable
 	// (grants are refused with 410); the level should be deleted and remade.
 	KeyLost bool `json:"key_lost,omitempty"`
@@ -2863,6 +2866,11 @@ func (db *DB) listTiers(userID string, isAdmin bool) ([]Tier, error) {
 				return nil, err
 			}
 			out[i].KeyLost = minted[i] && len(out[i].Have) == 0
+			if out[i].Mine && out[i].Wrapped != "" {
+				if out[i].Needs, err = db.tierNeeds(out[i].ID); err != nil {
+					return nil, err
+				}
+			}
 		} else if out[i].Members, err = db.publicTierMemberIDs(out[i].ID, out[i].Visibility); err != nil {
 			return nil, err
 		}

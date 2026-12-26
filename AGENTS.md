@@ -429,6 +429,9 @@ Frontend module layout:
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier
   list load/render, per-tier key unwrap, and member subscribe/cancel/resume/
   change/portal calls. The verbs newchat/groupactions use stay in the seam.
+  🤖 A level's key is handed on by whoever has it, also to someone they share no
+  chat with (`internal/messenger/levelkeys.go`; browser suite
+  `test/level-keys.browser.mjs`).
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
   responses (ciphertext rows + wrapped keys, never plaintext) that boot and
   thread-opens hydrate from before reconciling over the network. Its pure
