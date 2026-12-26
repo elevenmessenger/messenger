@@ -288,7 +288,7 @@ struct AdminLinkRows: View {
     }
 }
 
-@MainActor private func copyToClipboard(_ text: String) {
+@MainActor func copyToClipboard(_ text: String) {
     #if os(macOS)
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)

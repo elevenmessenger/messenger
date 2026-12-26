@@ -193,6 +193,63 @@ final class AdminMacTests: MacScreenTestCase {
         picture("repair-\(look)", whole: true)
     }
 
+    private func apps(_ inst: SavedInstance) async throws {
+        let route = MacSettingsRoute.shared, model = AdminModel.shared(for: app.spaceLives.live(for: inst).store)
+        route.show(.space(inst.id), at: .topic(.apps))
+        await see("Turning something off stops new use.")
+        await see("Incoming webhooks")
+        await pause(0.5)
+        picture("apps-\(look)", whole: true)
+        await press("AI replies")
+        await see("Bots will only answer commands.")
+        try await db("SELECT value FROM config WHERE key = 'ai_enabled'", "0")
+        await press("AI replies")
+        await gone("Bots will only answer commands.")
+
+        route.show(.space(inst.id), at: .bots)
+        await see("No bots yet.")
+        route.show(.space(inst.id), at: .newBot)
+        await see("A bot added here runs on a computer or server of yours.")
+        model.apps.newBot.name = "Quill"
+        await pause(0.3)
+        picture("newbot-\(look)", whole: true)
+        await press("Add this bot")
+        await see("This is the link for the computer it runs on.")
+        XCTAssertEqual(route.path.count, 1, "back from it is the list")
+        guard case .bot(let id) = route.path.last else { return XCTFail("the new bot isn't up") }
+        await press("Copy link")
+        await see("Link copied.")
+        await see("What it does")
+        picture("bot-\(look)", whole: true)
+        model.apps.bots[id]?.told.what = "Takes notes"
+        await press("Save")
+        await see("Saved.")
+        try await db("SELECT description FROM bot_configs WHERE user_id = '\(id)'", "Takes notes")
+        await press("Remove this bot")
+        await see("Its messages will be deleted too.")
+        await press("Remove this bot")
+        for _ in 0..<50 where !route.path.isEmpty { await pause(0.1) }
+        try await db("SELECT count(*) FROM users WHERE id = '\(id)'", "0")
+        XCTAssertNil(model.apps.link, "a link is only shown once")
+
+        route.show(.space(inst.id), at: .installed)
+        await see("No apps installed yet.")
+        route.show(.space(inst.id), at: .pasteApp)
+        await see("An installed app can read everything the person using it can read.")
+        model.apps.pasteName = "knots"
+        model.apps.pasteCode = "export const app = {};"
+        await pause(0.3)
+        picture("paste-\(look)", whole: true)
+        await press("Install")
+        await see("Installed knots.")
+        picture("app-\(look)", whole: true)
+        try await db("SELECT count(*) FROM custom_apps", "1")
+        await press("Delete this app")
+        await see("Delete the app “knots” for everyone?")
+        await press("Delete this app")
+        try await db("SELECT count(*) FROM custom_apps", "0")
+    }
+
     /// Last: it takes everyone's names away.
     private func newKey(_ inst: SavedInstance) async throws {
         let store = app.spaceLives.live(for: inst).store, before = store.instanceKey()
@@ -259,6 +316,7 @@ final class AdminMacTests: MacScreenTestCase {
         try await reports(inst)
         try await invites(inst)
         try await settings(inst)
+        try await apps(inst)
 
         // Another way in, at a person's page, and what isn't native yet.
         let finn = try await get("/sql?q=" + "SELECT%20DISTINCT%20reported_id%20FROM%20reports")

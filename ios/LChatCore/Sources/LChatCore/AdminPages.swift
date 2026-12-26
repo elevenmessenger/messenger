@@ -2,7 +2,7 @@ import SwiftUI
 
 // 🤖 Admin's own pages, drawn natively: the first page (what needs you, then the
 // topics), everyone in the space and one person's page, the reports and what
-// admins have done, the invites and links, the name and photo, and the server.
+// admins have done, the invites and links, the name and photo, the apps and bots, and the server.
 // Shared by the iPhone and the Mac; each supplies its avatars and how a page is
 // opened. The web's are adminoverview.js and adminpeoplepage.js.
 public enum AdminPlace: Hashable {
@@ -18,6 +18,13 @@ public enum AdminPlace: Hashable {
     case log
     /// Names and photos that won't open.
     case repair
+    case bots
+    case bot(String)
+    case newBot
+    /// The apps an admin has installed.
+    case installed
+    case app(String)
+    case pasteApp
 }
 
 public struct AdminPages<Face: View>: View {
@@ -76,6 +83,13 @@ public struct AdminPages<Face: View>: View {
         case .topic(.profile): AdminProfilePage(model: model)
         case .topic(.server): AdminServerPage(model: model, open: open)
         case .repair: AdminRepairPage(model: model)
+        case .topic(.apps): AdminAppsPage(model: model, open: open, openChat: openChat)
+        case .bots: AdminBotList(model: model, open: open)
+        case .bot(let id): AdminBotPage(model: model, id: id, leave: leave).id(id)
+        case .newBot: AdminNewBotPage(model: model, open: open, leave: leave)
+        case .installed: AdminInstalledPage(model: model, open: open)
+        case .app(let name): AdminInstalledAppPage(model: model, name: name, leave: leave).id(name)
+        case .pasteApp: AdminPastePage(model: model, open: open, leave: leave)
         case .topic: EmptyView() // still the web's panel, which the app draws
         }
     }
@@ -91,6 +105,12 @@ public struct AdminPages<Face: View>: View {
         case .joinLink(let id): model.link(id)?.label ?? ""
         case .newLink: AdminLinkWords.newTitle
         case .repair: AdminSpaceWords.fix
+        case .bots: AdminAppWords.bots
+        case .bot(let id): model.bot(id).map(AdminAppWords.name(of:)) ?? ""
+        case .newBot: AdminAppWords.addTitle
+        case .installed: AdminAppWords.installed
+        case .app(let name): name
+        case .pasteApp: AdminAppWords.pasteTitle
         }
     }
 }

@@ -28,6 +28,7 @@ import XCTest
         try check("home")
         try await invites()
         try await settings()
+        try await apps()
         press("People")
 
         // Everyone, and a search.
@@ -159,7 +160,7 @@ import XCTest
         try await db("SELECT count(*) FROM join_links WHERE revoked_at > 0", "2")
 
         // With a bot here, a link can let people straight in.
-        _ = try await get("/sql?q=" + "INSERT INTO users(id,label,created_at,is_agent) VALUES('bot','Bot',1,1); INSERT INTO bot_configs(user_id,available_to_members,updated_at) VALUES('bot',1,1); INSERT INTO instance_keys(user_id,wrapped) VALUES('bot','x'); INSERT INTO device_tokens(token_hash,user_id,created_at) VALUES('bot','bot',1)".addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
+        _ = try await get("/sql?q=" + "INSERT INTO users(id,label,created_at,is_agent) VALUES('bot','Bot',1,1); INSERT INTO bot_configs(user_id,available_to_members,updated_at) VALUES('bot',1,1); INSERT INTO instance_keys(user_id,wrapped) VALUES('bot','x'); INSERT INTO device_tokens(token_hash,user_id,created_at,last_seen) VALUES('bot','bot',1,1)".addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
         press("New join link…")
         see("They send their name and a note")
         press("Create link")
@@ -245,6 +246,75 @@ import XCTest
         see("2 reports")
     }
 
+    /// Apps and bots: a switch, a bot added, changed and removed, an app installed and deleted.
+    private func apps() async throws {
+        press("Apps and bots")
+        see("Turning something off stops new use.")
+        try check("apps")
+        let ai = app.switches["AI replies"].firstMatch
+        ai.switches.firstMatch.tap()
+        see("Bots will only answer commands.")
+        try await db("SELECT value FROM config WHERE key = 'ai_enabled'", "0")
+        ai.switches.firstMatch.tap()
+        see("Bots will only answer commands.", gone: true)
+        try await db("SELECT count(*) FROM config WHERE key = 'ai_enabled' AND value = '0'", "0")
+
+        press("Bots")
+        see("Answers when it’s mentioned")
+        press("Add a bot…")
+        see("A bot added here runs on a computer or server of yours.")
+        try check("newbot")
+        press("Add this bot")
+        see("Give the bot a name first.")
+        write("Quill\n", in: "Name")
+        press("Add this bot")
+        see("This is the link for the computer it runs on.")
+        press("Copy link")
+        see("Link copied.")
+        try check("bot")
+        try await db("SELECT available_to_members FROM bot_configs JOIN users ON id = user_id WHERE label = 'Quill'", "1")
+        write("Takes notes\n", in: "What it does")
+        app.navigationBars.buttons["Save"].tap()
+        see("Saved.")
+        try await db("SELECT description FROM bot_configs JOIN users ON id = user_id WHERE label = 'Quill'", "Takes notes")
+        press("Remove this bot")
+        see("Its messages will be deleted too.")
+        choose("Remove this bot")
+        see("Add a bot…")
+        see("Quill", gone: true)
+        back()
+
+        press("Installed apps")
+        see("An installed app can read everything the person using it can read.")
+        see("No apps installed yet.")
+        press("Paste the code…")
+        XCTAssertTrue(app.navigationBars["Paste the code"].waitForExistence(timeout: 10))
+        press("Install", exactly: true) // and not the way back, "Installed apps"
+        see("App names are lowercase letters, digits, and dashes only.")
+        write("knots\n", in: "Name")
+        write("export const app = {};", in: "Code")
+        try check("paste")
+        press("Install", exactly: true) // and not the way back, "Installed apps"
+        see("Installed knots.")
+        try check("app")
+        try await db("SELECT source FROM custom_apps WHERE name = 'knots'", "export const app = {};")
+        press("Delete this app")
+        see("Delete the app “knots” for everyone?")
+        choose("Delete this app")
+        see("No apps installed yet.")
+        try await db("SELECT count(*) FROM custom_apps", "0")
+        back()
+        back()
+        see("2 reports")
+    }
+
+    private func write(_ words: String, in label: String, line: UInt = #line) {
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND (elementType == %d OR elementType == %d)", label, XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue)).firstMatch
+        XCTAssertTrue(look(for: { field.exists && clear(field) }), "no “\(label)” to write in", line: line)
+        field.tap()
+        field.typeText(words)
+    }
+
     /// From Finn's page to one of the reports about them, a warning, and back.
     private func reports() async throws {
         press("Named in 2 reports")
@@ -310,9 +380,13 @@ import XCTest
     }
 
     /// The first on this page that can be pressed, after scrolling to it.
-    private func press(_ label: String, line: UInt = #line) {
-        scrollTo(label, line: line)
-        app.buttons.matching(starts(label)).allElementsBoundByIndex.last(where: clear)?.tap()
+    private func press(_ label: String, exactly: Bool = false, line: UInt = #line) {
+        scrollTo(label, exactly: exactly, line: line)
+        guard let b = app.buttons.matching(exactly ? NSPredicate(format: "label == %@", label) : starts(label)).allElementsBoundByIndex.last(where: clear) else { return }
+        // A press while the page is still moving only stops it.
+        var at = b.frame
+        for _ in 0..<10 { Thread.sleep(forTimeInterval: 0.2); if b.frame == at { break }; at = b.frame }
+        b.tap()
     }
 
     /// Its middle isn't under the bar at the top or, where there is one, the search field.
@@ -320,8 +394,8 @@ import XCTest
         b.isHittable && (b.frame.height < 60 || (b.frame.midY > 120 && b.frame.midY < app.frame.height - (app.searchFields.firstMatch.exists ? 110 : 50)))
     }
 
-    private func scrollTo(_ label: String, line: UInt = #line) {
-        let b = app.buttons.matching(starts(label))
+    private func scrollTo(_ label: String, exactly: Bool = false, line: UInt = #line) {
+        let b = app.buttons.matching(exactly ? NSPredicate(format: "label == %@", label) : starts(label))
         XCTAssertTrue(look(for: { b.allElementsBoundByIndex.contains(where: clear) }), "couldn't reach “\(label)”", line: line)
     }
 

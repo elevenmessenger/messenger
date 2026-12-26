@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 // 🤖 Admin's Name and photo, and Server, on the iPhone and Mac. The web's are
 // adminprofilepage.js and adminserverpage.js.
 
-/// Both need the space's settings to have been read.
-private struct AdminSpaceRead<Page: View>: View {
+/// These need the space's settings to have been read.
+struct AdminSpaceRead<Page: View>: View {
     @ObservedObject var model: AdminModel
     @ViewBuilder let page: (AdminSpace) -> Page
 
@@ -85,31 +85,9 @@ struct AdminProfilePage: View {
         act { await model.saveSpace() }
     }
 
-    // The label is always there, not only until something is written.
     private func field(_ label: String, _ word: SpaceBranding.Word, hint: String = "") -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.subheadline).foregroundStyle(.quiet).accessibilityHidden(true)
-            let text = Binding { model.draft[word] } set: { model.draft[word] = $0 }
-            Group {
-                if word == .description {
-                    TextField(label, text: text, prompt: Text(hint).foregroundStyle(.quiet), axis: .vertical).lineLimit(3...12)
-                } else {
-                    TextField(label, text: text, prompt: Text(verbatim: "")).onSubmit(save)
-                }
-            }
-            .labelsHidden()
-            .multilineTextAlignment(.leading)
-            .focused($focus, equals: word)
-            #if os(iOS)
-            .accessibilityLabel(label) // the Mac reads the field's own
-            .keyboardType(word == .admin_email ? .emailAddress : .default)
-            .textInputAutocapitalization(word == .admin_email ? .never : word == .description ? .sentences : .words)
-            .submitLabel(.done)
-            #endif
-            .autocorrectionDisabled(word == .admin_email)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { focus = word }
+        AdminField(label, text: Binding { model.draft[word] } set: { model.draft[word] = $0 }, focus: $focus, as: word, prompt: hint,
+                   kind: word == .admin_email ? .email : word == .description ? .words : .name, lines: word == .description ? 3...12 : nil, done: save)
     }
 
     // MARK: the photo

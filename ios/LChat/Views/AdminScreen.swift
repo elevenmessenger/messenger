@@ -2,7 +2,7 @@ import LChatCore
 import SwiftUI
 
 // 🤖 One page of a space's Admin on the iPhone, pushed like any other screen.
-// The first page, People, Invites and links, Reports, Name and photo, Server and
+// The first page, People, Invites and links, Reports, Name and photo, Apps and bots, Server and
 // what's in them are native (LChatCore AdminPages). The topics that aren't yet
 // show the panel the web draws for Admin's own thread.
 struct AdminScreen: View {

@@ -21,6 +21,14 @@ struct AdminSpace: Equatable {
         var update_pin: String?
         var update_major: String?
         var update: Update?
+        // What members can use and make. One the server doesn't say is as it
+        // is on a new space.
+        var ai_enabled: Bool?
+        var apps_enabled: Bool?
+        var bots_enabled: Bool?
+        var member_apps_enabled: Bool?
+        var space_installs_admins: Bool?
+        var ai_models: AdminModels?
     }
 
     var words: SpaceBranding.Words = [:]

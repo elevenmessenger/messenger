@@ -16,6 +16,8 @@ public struct AdminPerson: Identifiable, Equatable {
     var createdAt: Int64 = 0
     public var isAdmin = false
     var isAgent = false
+    /// Incoming webhooks post as one of these.
+    var isHook = false
     var avatar: String?
     var publicKey = ""
     var invitedBy = ""
@@ -34,6 +36,7 @@ struct AdminUserRow: Decodable {
     var joined_at: Int64?
     var pending_dm: Bool?
     var is_agent: Bool?
+    var kind: String?
     var role: String?
     var label_blob: String?
     var avatar: String?
@@ -57,6 +60,7 @@ struct AdminUserRow: Decodable {
             p.joinedAt = r.joined_at ?? p.createdAt
             p.isAdmin = r.role == "admin"
             p.isAgent = r.is_agent ?? false
+            p.isHook = r.kind == "webhook"
             p.avatar = r.avatar
             p.publicKey = r.public_key ?? ""
             p.invitedBy = r.invited_by ?? ""
