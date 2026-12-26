@@ -2,7 +2,7 @@ import LChatCore
 import SwiftUI
 
 // 🤖 One space's Admin on the Mac, inside Settings. The first page, People,
-// Invites and links, Reports, Name and photo, Server and what's in them are native
+// Invites and links, Reports, Name and photo, Apps and bots, Server and what's in them are native
 // and shared with the iPhone (LChatCore AdminPages). The topics that aren't yet
 // show the panel the web draws for Admin's own thread.
 struct MacAdminSpace: View {
@@ -53,7 +53,7 @@ struct MacAdminSpace: View {
                     Button("Invite someone", systemImage: "person.badge.plus") { inviting = true }
                 }
             }
-        case .topic, .person, .report, .log, .asking, .joinLink, .newLink, .repair: pages(place).navigationSubtitle(name)
+        case .topic, .person, .report, .log, .asking, .joinLink, .newLink, .repair, .bots, .bot, .newBot, .installed, .app, .pasteApp: pages(place).navigationSubtitle(name)
         }
     }
 

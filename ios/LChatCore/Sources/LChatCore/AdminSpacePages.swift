@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 // 🤖 Admin's Name and photo, and Server, on the iPhone and Mac. The web's are
 // adminprofilepage.js and adminserverpage.js.
 
-/// Both need the space's settings to have been read.
-private struct AdminSpaceRead<Page: View>: View {
+/// These need the space's settings to have been read.
+struct AdminSpaceRead<Page: View>: View {
     @ObservedObject var model: AdminModel
     @ViewBuilder let page: (AdminSpace) -> Page
 
@@ -85,31 +85,9 @@ struct AdminProfilePage: View {
         act { await model.saveSpace() }
     }
 
-    // The label is always there, not only until something is written.
     private func field(_ label: String, _ word: SpaceBranding.Word, hint: String = "") -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.subheadline).foregroundStyle(.quiet).accessibilityHidden(true)
-            let text = Binding { model.draft[word] } set: { model.draft[word] = $0 }
-            Group {
-                if word == .description {
-                    TextField(label, text: text, prompt: Text(hint).foregroundStyle(.quiet), axis: .vertical).lineLimit(3...12)
-                } else {
-                    TextField(label, text: text, prompt: Text(verbatim: "")).onSubmit(save)
-                }
-            }
-            .labelsHidden()
-            .multilineTextAlignment(.leading)
-            .focused($focus, equals: word)
-            #if os(iOS)
-            .accessibilityLabel(label) // the Mac reads the field's own
-            .keyboardType(word == .admin_email ? .emailAddress : .default)
-            .textInputAutocapitalization(word == .admin_email ? .never : word == .description ? .sentences : .words)
-            .submitLabel(.done)
-            #endif
-            .autocorrectionDisabled(word == .admin_email)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { focus = word }
+        AdminField(label, text: Binding { model.draft[word] } set: { model.draft[word] = $0 }, focus: $focus, as: word, prompt: hint,
+                   kind: word == .admin_email ? .email : word == .description ? .words : .name, lines: word == .description ? 3...12 : nil, done: save)
     }
 
     // MARK: the photo
@@ -124,24 +102,24 @@ struct AdminProfilePage: View {
         }
         .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
         if space.hasPhoto {
-            if let alt = describing {
+            if describing != nil {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(AdminSpaceWords.describeBox).font(.subheadline).foregroundStyle(.quiet).accessibilityHidden(true)
                     // A field that's going away says what was in it once more.
-                    TextField(AdminSpaceWords.describeBox, text: Binding { alt } set: { if describing != nil { describing = AdminSpaceDraft.cut($0, .avatar_alt) } }, prompt: Text(verbatim: ""))
+                    TextField(AdminSpaceWords.describeBox, text: Binding { describing ?? "" } set: { if describing != nil { describing = AdminSpaceDraft.cut($0, .avatar_alt) } }, prompt: Text(verbatim: ""))
                         .labelsHidden().multilineTextAlignment(.leading)
                         #if os(iOS)
                         .accessibilityLabel(AdminSpaceWords.describeBox)
                         #endif
                         .focused($focus, equals: .avatar_alt)
                         .onSubmit(describe)
+                        .onAppear { focus = .avatar_alt } // once it's there to be written in
                 }
                 AdminButton(AdminSpaceWords.save) { describe() }
                 AdminButton(AdminSpaceWords.cancel) { describing = nil }
             } else {
                 AdminButton(AdminSpaceWords.describe) {
                     describing = space.words[.avatar_alt] ?? ""
-                    focus = .avatar_alt
                 }
             }
             AdminButton(AdminSpaceWords.removePhoto, danger: true) {
@@ -155,8 +133,10 @@ struct AdminProfilePage: View {
     }
 
     private func describe() {
-        guard let alt = describing else { return }
         act {
+            // Return can be heard before the last letter is, so what was
+            // written is read here and not when it was pressed.
+            guard let alt = describing else { return "" }
             let said = await model.describePhoto(alt)
             if said == AdminSpaceWords.saved { describing = nil }
             return said

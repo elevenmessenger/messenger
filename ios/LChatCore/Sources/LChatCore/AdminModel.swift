@@ -39,6 +39,8 @@ public final class AdminModel: ObservableObject {
     var spaceTurn = 0
     var savingSpace = false
     let branding: SpaceBranding?
+    /// The bots and the installed apps: AdminApps.swift.
+    @Published var apps = AdminAppState()
     /// The names of those asking, "" for one this admin can't open.
     public var asking: [String] { asks.map(\.name) }
     @Published private(set) var levels: [(id: String, name: String, members: [String])] = []
@@ -170,7 +172,7 @@ public final class AdminModel: ObservableObject {
         return ""
     }
 
-    private func left(_ p: AdminPerson) async {
+    func left(_ p: AdminPerson) async {
         turn += 1
         people.removeAll { $0.id == p.id }
         // A chat with only them in it would be left with nobody's name on it.

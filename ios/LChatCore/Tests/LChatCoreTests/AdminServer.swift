@@ -1,7 +1,7 @@
 import Foundation
 
 // 🤖 The space, as far as Admin can tell. Whatever isn't in `gets` fails.
-// AdminModelTests, AdminReportTests, AdminLinkTests and AdminSpaceTests ask it things.
+// AdminModelTests, AdminReportTests, AdminLinkTests, AdminSpaceTests and AdminAppTests ask it things.
 final class AdminServer: URLProtocol {
     nonisolated(unsafe) static var gets: [String: Any] = [:]
     nonisolated(unsafe) static var status: [String: Int] = [:]
@@ -12,7 +12,7 @@ final class AdminServer: URLProtocol {
     nonisolated(unsafe) static var silent: Set<String> = []
     /// What a POST is answered with, when it's more than "ok".
     nonisolated(unsafe) static var replies: [String: Any] = [:]
-    /// What a change does here, and the status it's answered with. A DELETE's path starts with "DELETE ".
+    /// What a change does here, and the status it's answered with. The path of one that isn't a POST starts with what it is: "DELETE ".
     nonisolated(unsafe) static var does: ((_ path: String, _ body: [String: Any], _ raw: Data, _ url: URL) -> Int?)?
     static func reset() { (gets, status, refuse, posts, asks, silent, replies, does) = ([:], [:], [:], [], 0, [], [:], nil) }
     static func all(_ path: String) -> [[String: Any]] { posts.filter { $0.path == path }.map(\.body) }
@@ -21,8 +21,8 @@ final class AdminServer: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let change = request.httpMethod == "POST" || request.httpMethod == "DELETE"
-        let path = (request.httpMethod == "DELETE" ? "DELETE " : "") + request.url!.path
+        let method = request.httpMethod ?? "GET", change = method != "GET"
+        let path = (change && method != "POST" ? method + " " : "") + request.url!.path
         var type: [String: String]?
         var code = Self.status[path] ?? 200, reply: Any = ["ok": true]
         if change {

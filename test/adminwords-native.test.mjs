@@ -1,11 +1,10 @@
 // 🤖 The iPhone and Mac Admin say what the web's does. Every piece of text in
-// AdminWords.swift, AdminReportWords.swift and AdminLinkWords.swift, between BEGIN
-// and END, has to be in the web's words too.
+// AdminWords.swift and the four like it, between BEGIN and END, has to be in the web's words too.
 // The parts that change (a name, a number) are cut out on both sides first.
 //   node --test test/adminwords-native.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const web = ["adminwords", "admintopics", "adminpage", "adminpeoplepage", "adminask", "peoplebridge", "adminway", "adminreportwords", "adminreportspage", "adminlinkwords", "adminlinkspage", "knock", "adminspacewords", "adminprofilepage", "adminserverpage"].map((f) => read(`web/static/${f}.js`)).join("\n");
@@ -51,6 +50,15 @@ test("and in AdminSpaceWords.swift", () => {
   const { found } = words("AdminSpaceWords");
   assert.ok(found.length > 55, "found only " + found.length);
   assert.deepEqual(found.filter((p) => !web.includes(p)), []);
+});
+
+// The web's half of these is in a change of its own, and may land after this.
+const apps = ["adminappswords", "adminappspage", "adminbotspage", "aimodels"].map((f) => `web/static/${f}.js`);
+const here = apps.every((f) => existsSync(new URL("../" + f, import.meta.url)));
+test("and in AdminAppWords.swift", { skip: !here && "the web's Apps and bots pages aren't here yet" }, () => {
+  const all = web + apps.map(read).join("\n"), { found } = words("AdminAppWords");
+  assert.ok(found.length > 65, "found only " + found.length);
+  assert.deepEqual(found.filter((p) => !all.includes(p)), []);
 });
 
 test("the check notices a changed word", () => {
