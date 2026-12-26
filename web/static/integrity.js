@@ -343,8 +343,8 @@ export function createIntegrity({ store, fetchPage, now = () => Date.now(), key 
         // Merge over fresh state: alerts and gossip stats recorded mid-flight
         // (this tab's gossipIn, another tab's poll) must survive this save.
         const fresh = load();
-        for (const a of fresh.alerts) if (!st.alerts.some((x) => sameAlert(x, a))) st.alerts.push(a);
-        st.alerts = st.alerts.slice(-ALERTS_KEEP);
+        st.alerts = fresh.alerts; // each was saved as it was found, ours too
+        st.acked = fresh.acked;
         if (!st.head || (fresh.head && fresh.head.seqTo > st.head.seqTo)) {
           st.head = fresh.head;
           st.hist = fresh.hist;
@@ -423,9 +423,10 @@ export function createIntegrity({ store, fetchPage, now = () => Date.now(), key 
           if (proof.blob_hash === blobHash) verified++;
         }
       }
-      st.stats.sampleChecked = (st.stats.sampleChecked || 0) + checked;
-      st.stats.sampleVerified = (st.stats.sampleVerified || 0) + verified;
-      save(st);
+      const fresh = load(); // a poll, a check or a dismissal may have saved meanwhile
+      fresh.stats.sampleChecked = (fresh.stats.sampleChecked || 0) + checked;
+      fresh.stats.sampleVerified = (fresh.stats.sampleVerified || 0) + verified;
+      save(fresh);
       return { checked, verified };
     },
 
@@ -440,6 +441,26 @@ export function createIntegrity({ store, fetchPage, now = () => Date.now(), key 
       // a user id means re-checking the same member doesn't re-file.
       addAlert(st, { kind, seqTo: undefined, id: key });
       save(st);
+    },
+
+    // 🤖 keyChecked records how somebody's published key did against their
+    // invite (invitebinds.js). The alert is for that person AND that key, so
+    // dismissing it doesn't cover another key put in its place later.
+    //
+    // Alerts used to be for the person alone. One from then, dismissed or not,
+    // is taken to be about the key published now, whether or not the key
+    // passes: otherwise the dismissal would cover whichever key failed next.
+    async keyChecked(uid, publicKey, ok) {
+      const kind = "key-substitution";
+      const id = uid + " " + (await sha256hex(publicKey)).slice(0, 32);
+      const st = load(), acked = st.acked || [], before = alertKey({ kind, id: uid });
+      if (acked.includes(before) || st.alerts.some((a) => alertKey(a) === before)) {
+        st.alerts = st.alerts.map((a) => (alertKey(a) === before ? { ...a, id } : a))
+          .filter((a, i, all) => all.findIndex((b) => sameAlert(a, b)) === i);
+        st.acked = [...new Set(acked.map((k) => (k === before ? alertKey({ kind, id }) : k)))];
+        save(st);
+      }
+      if (!ok) this.recordAlert(kind, id);
     },
 
     // state powers the /integrity command's private reply.

@@ -1722,9 +1722,9 @@ function applyInviterNameHint() {
 // members keyed WITHOUT a MAC (rollout / downgrade); shown in /integrity.
 let bindUnverifiedCount = 0;
 async function checkInvitees() {
-  const unverified = await verifyInviteBindings(roster, (uid) => {
-    integrity.recordAlert("key-substitution", uid);
-    renderIntegrityBanner();
+  const unverified = await verifyInviteBindings(roster, async (uid, key, ok) => {
+    await integrity.keyChecked(uid, key, ok);
+    if (!ok) renderIntegrityBanner();
   });
   if (unverified !== null) bindUnverifiedCount = unverified;
 }

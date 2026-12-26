@@ -42,9 +42,10 @@ export function rememberInviteBindKey(uid, bindKey) {
 }
 
 // verifyInviteBindings checks everyone this browser invited against the roster.
-// mismatch(uid) is called for each whose key isn't the one they set up with. It
-// resolves to how many have a key and no MAC, or null when nobody was invited.
-export async function verifyInviteBindings(roster, mismatch) {
+// checked(uid, their key, ok) is called for each who has published one, ok being
+// false when it isn't the one they set up with. It resolves to how many have a
+// key and no MAC, or null when nobody was invited.
+export async function verifyInviteBindings(roster, checked) {
   const m = load();
   const uids = Object.keys(m);
   if (!uids.length) return null;
@@ -65,13 +66,14 @@ export async function verifyInviteBindings(roster, mismatch) {
       // someone WE invited post-rollout it's a possible downgrade: counted for
       // /integrity, with no banner (rollout would be too noisy).
       unverified++;
+      await checked(uid, e.public_key, true);
       continue;
     }
     let ok = false;
     for (const key of keysFor(m[uid])) {
       if ((ok = await verifyBindMac(key, e.public_key, e.bind_mac))) break;
     }
-    if (!ok) mismatch(uid);
+    await checked(uid, e.public_key, ok);
   }
   // Read again: a link may have been made while the MACs were being checked.
   const now = load();

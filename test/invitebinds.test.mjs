@@ -18,7 +18,7 @@ const joined = async (key, more) => ({ user_id: "isla", public_key: publicKey, b
 // check: who raised the alert.
 const check = async (roster) => {
   const alerts = [];
-  const unverified = await verifyInviteBindings(roster, (uid) => alerts.push(uid));
+  const unverified = await verifyInviteBindings(roster, (uid, key, ok) => { if (!ok) alerts.push(uid); });
   return { alerts, unverified };
 };
 
