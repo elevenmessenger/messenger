@@ -69,7 +69,7 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { readFileSync, readdirSync, statSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, readdirSync, statSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { readConfig } from "./dev-config.mjs";
 import { ascAuth, firstPairediPhone, installBuildArgs } from "./ios-device.mjs";
@@ -669,12 +669,14 @@ const commands = {
   // accessibility audit in light, dark and the largest text. It starts the
   // simulator with an empty keychain, so that space is the only one.
   // `test admin mac` is the same space in the Mac's Settings window.
+  // LCHAT_SERVER=<an lchat binary> uses that one, to try a server older than this.
   "test admin": () => {
     let port = 18778; // one each, or the last space may still have it
     const tmp = mkdtempSync(path.join(tmpdir(), "eleven-admin-"));
     const bin = path.join(tmp, "lchat");
     process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
-    run("go", ["build", "-p", "4", "-o", bin, "./cmd/lchat"], { cwd: REPO_ROOT, env: goEnv() });
+    if (process.env.LCHAT_SERVER) copyFileSync(process.env.LCHAT_SERVER, bin); // an older space's
+    else run("go", ["build", "-p", "4", "-o", bin, "./cmd/lchat"], { cwd: REPO_ROOT, env: goEnv() });
     const looks = cmdArgs.filter((a) => a !== "mac" && a !== "ios");
     if (cmdArgs.includes("mac")) {
       for (const look of looks.length ? looks : ["light", "dark"]) {
