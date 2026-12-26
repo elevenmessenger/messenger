@@ -219,11 +219,17 @@ final class AdminReportTests: XCTestCase {
             ["id": 6, "ts": ts, "actor_id": "dara", "action": "admin.removed", "subject_id": "dara"],
             ["id": 5, "ts": ts, "actor_id": "dara", "action": "thread.removed"],
             ["id": 4, "ts": ts, "actor_id": "dara", "action": "some.thing"],
+            ["id": 3, "ts": ts, "actor_id": "dara", "action": "joinlink.approval.auto"],
+            ["id": 2, "ts": ts, "actor_id": "dara", "action": "joinlink.approval.manual"],
+            ["id": 1, "ts": ts, "actor_id": "dara", "action": "join.auto", "subject_id": "finn"],
+            ["id": 0, "ts": ts, "actor_id": "dara", "action": "join.auto"],
         ]]
         let entries = await m.audit(before: 0)
         XCTAssertEqual(entries?.map(m.deedLine), [
             "Aoife closed a report. Nothing was needed.", "Admin console warned Finn", "A former admin banned a former member",
             "Dara stopped being an admin", "Dara removed a member from a group", "Dara some.thing",
+            "Dara set a join link to let anyone in", "Dara set a join link so an admin lets each person in",
+            "Finn came in from a join link", "A member came in from a join link",
         ])
         AdminServer.gets["/api/admin/audit"] = nil
         let none = await m.audit(before: 4)

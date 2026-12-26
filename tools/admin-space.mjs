@@ -3,6 +3,7 @@
 //
 //   GET /link   Aoife's join link
 //   GET /sql?q= reads the space's database, to see what a press did
+//   GET /ask    somebody new asks to join
 //
 // The space and its data go when this ends (test/testservers.mjs).
 import { execFileSync } from "node:child_process";
@@ -67,9 +68,12 @@ for (const [from, category] of [[dara, "spam"], [chidi, "harassment"]]) {
 }
 sql(`UPDATE reports SET thread_id='${thread_id}'`); // only somebody in it could have said so
 const { id: link } = await post("/api/admin/join-links", { label: "Newsletter" }, ben.token);
-for (const [name, note] of [["Grace", "I sang alto with the old choir."], ["Hugo", ""]]) {
+const ask = async (link, name, note) => {
   const kp = await C.generateUserKeypair();
   await post(`/api/join-link/${link}/knock`, { public_key: kp.publicKey, blobs: [{ admin_id: aoife.id, blob: await C.sealForPub(you.publicKey, { v: 1, name, note }) }] });
+};
+for (const [name, note] of [["Grace", "I sang alto with the old choir."], ["Hugo", ""]]) {
+  await ask(link, name, note);
   sql("UPDATE join_requests SET created_at = created_at - 60"); // the oldest is first
 }
 for (const [name, who] of [["Sopranos", [dara, finn]], ["Committee", [ben, chidi]]]) {
@@ -85,6 +89,11 @@ createServer(async (req, res) => {
   const at = new URL(req.url, "http://x");
   if (at.pathname === "/level") { // Ben puts himself in a level, in another app
     await post(`/api/tiers/${at.searchParams.get("id")}/members`, { token: ben.token, user_id: ben.id });
+    return res.end();
+  }
+  if (at.pathname === "/ask") {
+    const { id } = await post("/api/admin/join-links", { label: "Poster" }, ben.token);
+    await ask(id, "Ivy", "");
     return res.end();
   }
   if (!["/link", "/sql"].includes(at.pathname)) return res.writeHead(404).end(); // the phone's home server, which isn't there

@@ -111,6 +111,9 @@ extension AdminModel {
     func deedLine(_ e: AdminDeed) -> String {
         let who = e.actor_id == "console" ? AdminReportWords.console : name(of: e.actor_id, gone: AdminReportWords.formerAdmin)
         let whom = e.subject_id ?? ""
+        if e.action == "join.auto" {
+            return AdminReportWords.deed(e, by: whom.isEmpty ? AdminReportWords.someMember : name(of: whom), to: "")
+        }
         return AdminReportWords.deed(e, by: who, to: whom.isEmpty ? "" : name(of: whom, gone: AdminWords.former))
     }
 

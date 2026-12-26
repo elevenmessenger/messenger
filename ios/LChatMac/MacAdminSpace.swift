@@ -62,21 +62,13 @@ struct MacAdminSpace: View {
     }
 }
 
-// 🤖 Admin's own thread in the main window: its first page, each line of which
-// opens in Settings, so there's one place for it all.
-struct MacAdminPane: View {
-    let store: ThreadStore
-    @ObservedObject private var model: AdminModel
-
-    init(store: ThreadStore) {
-        self.store = store
-        model = .shared(for: store)
-    }
-
+// 🤖 Admin's own chat in the main window is only what's new (AdminNotes,
+// AdminUpdates). Its pages are in Settings, and this opens them.
+struct MacAdminSettingsButton: View {
+    let space: SavedInstance
     var body: some View {
-        // The window keeps its own name.
-        AdminPages(model: model, place: .home, home: "Eleven", open: { MacSettingsRoute.shared.show(.space(store.instance.id), at: $0) },
-                   openChat: { _ in }, leave: {}) { _, _ in EmptyView() }
+        Button(AdminWords.settings) { MacSettingsRoute.shared.show(.space(space.id)) }
+            .help(AdminWords.settings)
     }
 }
 

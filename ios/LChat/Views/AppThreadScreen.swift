@@ -2,12 +2,16 @@ import LChatCore
 import SwiftUI
 import WebKit
 
-// 🤖 An app thread without a native interface (Admin, webhook-monitor, member
+// 🤖 An app thread without a native interface (webhook-monitor, member
 // apps): the CHAT view is the native feed — NativeChatScreen, the same surface
 // every chat uses — and only the app's own INTERFACE stays a webview, pinned
 // to view:"interface". Chat never renders in a webview (the product rule:
 // webviews are for custom app UI the native primitives can't express, nothing
 // else); this replaced ChatView, the old whole-thread webview fallback.
+//
+// 🤖 Admin's is only a chat: what's new, reports and requests to join. Its pages
+// are native (AdminScreen), behind the Settings button, and the button on a line
+// goes to the one it's about.
 //
 // The Chat ↔ Interface switch lives in the ⋮ menu as picker rows — never a
 // segmented control in the bar (it collided with the floating avatar header,
@@ -38,10 +42,6 @@ struct AppThreadScreen: View {
     @Binding private var path: [Route]
     @Environment(\.dismiss) private var dismiss
 
-    /// 🤖 The chat a tapped notification wants on its Chat view, for that visit
-    /// only: opened any other way, the app comes up in its own.
-    static var chatWanted: String?
-
     @MainActor
     init(instance: SavedInstance, thread: ChatThread, store: ThreadStore,
          path: Binding<[Route]>) {
@@ -54,8 +54,7 @@ struct AppThreadScreen: View {
             hasChat = true
             hasInterface = !chatOnly
             chatReadOnly = readOnly
-            _mode = State(initialValue:
-                (defaultView == "interface" && !chatOnly && Self.chatWanted != thread.id) ? "interface" : "chat")
+            _mode = State(initialValue: (defaultView == "interface" && !chatOnly) ? "interface" : "chat")
         case .schema(let companion):
             hasChat = companion
             hasInterface = true
@@ -70,19 +69,18 @@ struct AppThreadScreen: View {
     }
 
     var body: some View {
-        content
-            .onAppear(perform: showWanted)
-            .onReceive(NotificationCenter.default.publisher(for: .lchatChatWanted)) { _ in showWanted() }
-            .task(id: mode) {
-                guard mode == "chat", thread.appId == "admin" else { return }
-                await AdminNotes.bring(instance, thread: thread, myUserId: store.myUserId)
-            }
-    }
-
-    private func showWanted() {
-        guard Self.chatWanted == thread.id else { return }
-        Self.chatWanted = nil
-        if hasChat { mode = "chat" }
+        if thread.isAdminChat {
+            content
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) { Button(AdminWords.settings) { path.append(.admin(.home)) } }
+                }
+                .task { await AdminNotes.bring(instance, thread: thread, myUserId: store.myUserId) }
+                .onReceive(NotificationCenter.default.publisher(for: .lchatAdminLine)) { note in
+                    if let place = note.object as? AdminPlace, path.last == .thread(thread.id) { path.append(.admin(place)) }
+                }
+        } else {
+            content
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -102,17 +100,12 @@ struct AppThreadScreen: View {
         }
     }
 
-    // 🤖 Admin's own pages are native; any other app here brings a webview.
-    @ViewBuilder private var interface: some View {
-        if thread.appId == "admin" {
-            AdminScreen(store: store, place: .home, path: $path)
-        } else {
-            AppInterfacePane(instance: instance, thread: thread,
-                             myUserId: store.myUserId,
-                             instanceKeyB64: store.instanceKey())
-                .navigationTitle(thread.title)
-                .navigationBarTitleDisplayMode(.inline)
-        }
+    private var interface: some View {
+        AppInterfacePane(instance: instance, thread: thread,
+                         myUserId: store.myUserId,
+                         instanceKeyB64: store.instanceKey())
+            .navigationTitle(thread.title)
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -230,4 +223,15 @@ private struct AppInterfaceWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {}
+}
+
+/// 🤖 What Admin's chat is for, while there's nothing in it yet.
+struct AdminChatIntro: View {
+    var body: some View {
+        Text(AppChatProjection.intros["admin"] ?? "")
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 32)
+            .frame(maxWidth: 480)
+    }
 }

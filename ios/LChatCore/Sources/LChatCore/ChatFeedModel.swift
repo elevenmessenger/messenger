@@ -170,7 +170,7 @@ public final class ChatFeedModel: ObservableObject {
     @Published public private(set) var messages: [Message] = [] {
         didSet {
             let oldFeed = feedMessages
-            feedMessages = Self.mainFeedItems(messages)
+            feedMessages = AdminChatLine.once(Self.mainFeedItems(messages))
             recordFeedChange(from: oldFeed) // ChatFeedModel+FeedChanges.swift
             // The Threads list is re-derived here rather than in a view body so
             // the menu's row and the open list read one answer. Assigned only
@@ -1725,7 +1725,7 @@ public final class ChatFeedModel: ObservableObject {
             if let blob = frame.blob { foldTypingBlob(blob) }
         case "edit":
             guard let id = frame.id, let blob = frame.blob, let key else { return }
-            decryptThenFold({ try? key.decryptJSON(MessagePayload.self, blob: blob) }) { model, p in
+            decryptThenFold({ (try? key.decryptJSON(MessagePayload.self, blob: blob))?.asSent }) { model, p in
                 // 🤖 Searched from the end (edits land on recent messages) and
                 // written back ONCE: three field writes straight into the
                 // @Published array were three publishes, each re-running the
@@ -2052,7 +2052,7 @@ public final class ChatFeedModel: ObservableObject {
                                               group: Bool = false,
                                               myUserId: String = "") -> MessagePayload? {
         guard let p = try? key.decryptJSON(MessagePayload.self, blob: blob) else { return nil }
-        if p.isRenderableChat { return p }
+        if p.isRenderableChat { return p.asSent }
         guard let ev = try? key.decryptJSON(AppChatProjection.AppEvent.self, blob: blob),
               let proj = AppChatProjection.project(ev, group: group) else { return nil }
         // A GROUP action line wears its actor in the text itself ("You added
@@ -2071,7 +2071,7 @@ public final class ChatFeedModel: ObservableObject {
                               ts: p.ts,
                               action: proj.action,
                               attachments: nil,
-                              replyTo: nil)
+                              replyTo: nil, adminLine: AdminChatLine(ev))
     }
 
     @discardableResult
@@ -2502,7 +2502,7 @@ public final class ChatFeedModel: ObservableObject {
     /// server has never heard of. (The web has that wart; there's no reason to
     /// port it.)
     nonisolated public static func latestReplyTarget(in list: [Message]) -> Message? {
-        list.last { !$0.action && !$0.pending }
+        list.last { !$0.action && !$0.pending && $0.raw.adminLine == nil }
     }
 
     /// What ⌘T reacts to: the newest message that ISN'T yours (chat.js's

@@ -22,10 +22,20 @@ public struct AdminBanner: Equatable, Sendable {
 
     private static let notesTitle = "What's new in "
 
-    /// Release notes are read in Admin's Chat view. Everything else is dealt
-    /// with in its settings, where Admin opens.
+    /// Release notes are read in Admin's chat. Everything else is dealt with on
+    /// its pages.
     public var isNotes: Bool {
         kind.isEmpty ? title.hasPrefix(Self.notesTitle) : kind == "notes"
+    }
+
+    /// The page it's about, nil for release notes. An older space doesn't say.
+    public var page: AdminPlace? {
+        if isNotes { return nil }
+        return switch kind {
+        case "report": .topic(.reports)
+        case "join": .topic(.invites)
+        default: .home
+        }
     }
 
     /// The space it came from: the one whose token here has that hash, or else

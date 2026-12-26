@@ -33,23 +33,22 @@ import XCTest
         XCTAssertEqual(sees(words), once, "the note is there again")
         leaves(to: "Tenors")
 
-        // Anything else opens Admin's settings, as opening it by hand does.
+        // Anything else is on a page of Admin.
         let (report, _) = try await banner("report", from: 0)
         relaunch(tapping: report)
-        seesSettings()
+        seesPage("Reports")
         leaves(to: "Altos")
         relaunch(tapping: nil, coming: notes)
         openAdmin()
-        seesSettings()
+        app.buttons["Settings"].firstMatch.tap()
+        seesPage("Admin")
 
-        // Coming back to Admin's settings by tapping "What's new".
+        // Coming back to one of its pages by tapping "What's new".
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
         app.activate()
         sees(words)
         leaves(to: "Tenors")
-        openAdmin()
-        seesSettings() // that visit only
     }
 
     private func relaunch(tapping push: String?, coming: String? = nil) {
@@ -64,14 +63,15 @@ import XCTest
         let there = note.firstMatch.waitForExistence(timeout: 25)
         picture()
         XCTAssertTrue(there, "never saw the note “\(words)”", line: line)
-        XCTAssertFalse(app.webViews.firstMatch.exists, "still on the settings", line: line)
+        XCTAssertFalse(app.webViews.firstMatch.exists, "on a web page", line: line)
         return note.count
     }
 
-    private func seesSettings(line: UInt = #line) {
-        let there = app.webViews.firstMatch.waitForExistence(timeout: 25)
+    private func seesPage(_ title: String, line: UInt = #line) {
+        let there = app.navigationBars[title].waitForExistence(timeout: 25)
         picture()
-        XCTAssertTrue(there, "not on the settings", line: line)
+        XCTAssertTrue(there, "not on “\(title)”", line: line)
+        XCTAssertFalse(app.webViews.firstMatch.exists, "Admin is native", line: line)
     }
 
     private func openAdmin() {
@@ -82,7 +82,11 @@ import XCTest
     }
 
     private func leaves(to chat: String, line: UInt = #line) {
-        app.navigationBars.buttons.firstMatch.tap()
+        // A page of Admin has its first page behind it.
+        for _ in 0..<3 where !app.staticTexts[chat].exists {
+            app.navigationBars.buttons.firstMatch.tap()
+            if app.staticTexts[chat].waitForExistence(timeout: 5) { break }
+        }
         XCTAssertTrue(app.staticTexts[chat].waitForExistence(timeout: 15), "not the space with “\(chat)” in it", line: line)
     }
 

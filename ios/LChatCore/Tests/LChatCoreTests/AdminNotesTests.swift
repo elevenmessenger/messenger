@@ -39,8 +39,39 @@ final class AdminNotesTests: XCTestCase {
       guard let expected = r["expected_chat_projection"] else { continue }
       let line = AppChatProjection.project(try JSONDecoder().decode(AppChatProjection.AppEvent.self, from: event))
       XCTAssertEqual(line?.text, (expected as? [String: Any])?["text"] as? String, v.name)
+      let button = (expected as? [String: Any])?["button"] as? [String: String]
+      let mine = AdminChatLine(try JSONDecoder().decode(AppChatProjection.AppEvent.self, from: event))
+      XCTAssertEqual(mine?.button, button?["label"], v.name)
+      XCTAssertEqual(mine?.place, button.map { $0["topic"] == "reports" ? .topic(.reports) : .asking }, v.name)
       if let line { XCTAssertFalse(line.action, v.name); XCTAssertEqual(line.appID, "admin") }
     }
+  }
+
+  func testAButtonIsOnlyEverThisAppsOwn() throws {
+    let key = try GroupKey(rawKey: Data(repeating: 7, count: 32))
+    func shown(_ event: [String: Any]) throws -> MessagePayload? {
+      ChatFeedModel.renderable(try key.encryptData(JSONSerialization.data(withJSONObject: event)), key: key)
+    }
+    let real = try XCTUnwrap(shown(["type": "admin.report", "n": 2]))
+    XCTAssertEqual(real.adminLine?.button, "See the reports")
+    XCTAssertEqual(try JSONDecoder().decode(MessagePayload.self, from: JSONEncoder().encode(real)).adminLine, real.adminLine, "kept with the message on this device")
+    let made = try shown(["type": "chat", "text": "hello", "adminLine": ["about": "reports", "n": 2]] as [String: Any])
+    XCTAssertEqual(made?.text, "hello")
+    XCTAssertNil(made?.adminLine, "sent by somebody")
+
+    XCTAssertEqual(AdminChatLine.place(from: try XCTUnwrap(real.adminLine?.url)), .topic(.reports))
+    XCTAssertNil(AdminChatLine.place(from: URL(string: "https://example.com/reports")!))
+    XCTAssertNil(AdminChatLine.place(from: URL(string: "lchat-admin:note")!))
+  }
+
+  func testANoteTwoDevicesPostedIsThereOnce() throws {
+    func message(_ id: Int64, _ type: String, _ text: String) -> ChatFeedModel.Message {
+      let raw = MessagePayload(type: "chat", text: text, adminLine: AdminChatLine(.init(type: type, text: text)))
+      return .init(id: id, name: "Admin", text: text, mine: false, at: id, edited: false, raw: raw)
+    }
+    let line = "A new report is waiting."
+    let all = [message(1, "admin.note", "Dots."), message(2, "admin.report", line), message(3, "admin.note", "Dots."), message(4, "admin.report", line)]
+    XCTAssertEqual(AdminChatLine.once(all).map(\.id), [1, 2, 4], "two reports are two reports")
   }
 
   func testWhatGetsPostedMatchesTheWeb() throws {
@@ -83,6 +114,14 @@ final class AdminNotesTests: XCTestCase {
     XCTAssertEqual(banner("What's new in Choir")?.space(in: all, open: c), c, "two have that name, so it stays put")
     XCTAssertEqual(banner("New report in Rowing")?.space(in: all, open: a), a)
     XCTAssertNil(banner("What's new in Rowing")?.space(in: [], open: nil))
+  }
+
+  func testThePageABannerIsAbout() {
+    XCTAssertEqual(banner("New report in Choir", ["kind": "report"])?.page, .topic(.reports))
+    XCTAssertEqual(banner("Someone asked to join Choir", ["kind": "join"])?.page, .topic(.invites))
+    XCTAssertEqual(banner("Server update", ["kind": "release"])?.page, .home)
+    XCTAssertEqual(banner("New report in Choir")?.page, .home, "from an older space")
+    XCTAssertNil(banner("What's new in Choir", ["kind": "notes"])?.page)
   }
 
   func testOnlyReleaseNotesOpenTheChat() {

@@ -193,6 +193,9 @@ public struct MessagePayload: Codable, Equatable, Sendable {
     // an admin" framing. Inside the ciphertext, so the server can't tell a
     // warning from a hello. Vector: admin_warning_message in chat.json.
     public var warn: Bool?
+    // 🤖 A line in Admin's chat (AdminChatLine.swift). Made on this device, never
+    // sent: kept with the message only so the store hands it back.
+    public var adminLine: AdminChatLine?
     // Reaction event fields (type == "reaction"):
     public var targetSid: Int64?  // message id being reacted to
     public var targetUid: String? // the reacted-to message's AUTHOR — stamped by the

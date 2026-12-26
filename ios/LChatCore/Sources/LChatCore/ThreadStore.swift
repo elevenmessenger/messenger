@@ -652,7 +652,7 @@ public final class ThreadStore: ObservableObject {
                 // any device means we've read it. Old payloads have no uid; fall
                 // back to the screen name (mirrors ownMessage in web/static/ui.js).
                 if let uid = p.uid, !myUserId.isEmpty {
-                    lastMine = uid == myUserId
+                    lastMine = uid == myUserId && !AdminChatLine.isNews(p.type)
                 } else if let n = p.name, !n.isEmpty {
                     lastMine = n == rosterLabels[myUserId]
                 }

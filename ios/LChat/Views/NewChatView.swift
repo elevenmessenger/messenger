@@ -9,9 +9,11 @@ import SwiftUI
 struct NewChatView: View {
     @ObservedObject var store: ThreadStore
     @Environment(\.dismiss) private var dismiss
+    /// Admin's row: its pages, not a chat.
+    let onAdmin: () -> Void
     let onCreated: (String) -> Void
 
-    @State private var busyWith: String? // user id of the DM being created ("admin" = the Admin row)
+    @State private var busyWith: String? // user id of the DM being created
     @State private var error: String?
     @State private var search = ""
 
@@ -76,20 +78,20 @@ struct NewChatView: View {
                             }
                         }
                         // The Admin app, admins only (the roster carries our role; the
-                        // server re-checks it) — same open-the-app-thread action as the
-                        // web picker's Apps row, so /admin isn't the only way in.
+                        // server re-checks it). 🤖 It opens Admin's pages; its chat is
+                        // only what's new.
                         if store.isAdmin {
-                            Button { openAdmin() } label: {
-                                HStack {
-                                    Label {
-                                        Text("Admin").font(.body.weight(.medium))
-                                    } icon: {
-                                        Image(systemName: "gearshape")
-                                            .foregroundStyle(Color.accentColor)
-                                    }
-                                    Spacer()
-                                    if busyWith == "admin" { ProgressView() }
+                            Button {
+                                dismiss()
+                                onAdmin()
+                            } label: {
+                                Label {
+                                    Text("Admin").font(.body.weight(.medium))
+                                } icon: {
+                                    Image(systemName: "gearshape")
+                                        .foregroundStyle(Color.accentColor)
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -211,18 +213,6 @@ struct NewChatView: View {
         .disabled(busyWith != nil)
         .accessibilityLabel(app.title)
         .accessibilityHint("Opens the \(app.title) app")
-    }
-
-    // Open (creating on first use) the Admin app-thread, then dismiss into it —
-    // the same land-in-the-thread shape as picking a person.
-    private func openAdmin() {
-        busyWith = "admin" // an app id can't collide with a user id here
-        error = nil
-        Task {
-            let id = await store.openOrCreateAppThread(app: "admin", title: "Admin")
-            busyWith = nil
-            if let id { finish(id) } else { error = store.loadError ?? "Couldn't open Admin." }
-        }
     }
 
     private func finish(_ id: String) {

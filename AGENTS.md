@@ -405,8 +405,9 @@ Frontend module layout:
 - 🤖 `adminnotes.js` + `adminchat.js` — Admin's chat, which is updates only on the
   web: which release notes are posted there, and only once (rules pure, tested),
   and when. The lines about reports and requests to join, and its Settings button,
-  are in `adminway.js`. The iPhone's half: `AdminNotes.swift`. Browser suite:
-  `test/admin-notes.browser.mjs`.
+  are in `adminway.js`. Browser suite: `test/admin-notes.browser.mjs`. In the
+  apps: `AdminNotes.swift` (the notes), `AdminChatLine.swift` (a line and its
+  button) and `AdminUpdates.swift` (writing the lines, if no browser has).
 - 🤖 `adminway.js` + `adminpage.js` — Admin as a page of its own over the chats, at
   `#admin` and `#admin/<topic>` (`admintopics.js`): the first is every way in and
   out, losing the role while it's open, and the frames only admins get; the second

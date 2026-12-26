@@ -315,6 +315,27 @@ final class AdminMacTests: MacScreenTestCase {
         XCTAssertEqual(store.roster.first { $0.user_id == store.myUserId }.map(store.displayName), "Aoife")
     }
 
+    /// Admin's chat in the main window: a line this app writes, its button, and Settings.
+    private func chat(_ inst: SavedInstance) async throws {
+        let store = app.spaceLives.live(for: inst).store, route = MacSettingsRoute.shared
+        AdminUpdates.shared.inUse = { true } // whether or not the host is in front
+        defer { AdminUpdates.shared.inUse = { ChatSocket.appIsActive() } }
+        window = try XCTUnwrap(SpaceWindows.shared.window(of: app))
+        app.openChat(try XCTUnwrap(store.threads.first(where: \.isAdminChat), "its pages make the chat").id, in: inst)
+        await see("What’s new in Eleven is posted here, along with new reports and requests to join.")
+        _ = try await get("/ask")
+        for _ in 0..<150 where !items().contains(where: { $0.words == "See who" }) { await pause(0.1) }
+        await see("2 people are asking to join.") // Hugo still is
+        XCTAssertFalse(items().contains { $0.role == kAXTextAreaRole }, "nobody writes here")
+        await pause(0.5)
+        picture("adminchat-\(look)", whole: true)
+        await press("See who")
+        XCTAssertEqual(route.pane, .space(inst.id))
+        XCTAssertEqual(route.path, [.asking])
+        await press("Settings")
+        XCTAssertEqual(route.path, [], "its first page")
+    }
+
     func testAnAdminSeesToTheirSpace() async throws {
         // The app's own main window, and Settings before there's a space.
         for _ in 0..<50 where app == nil {
@@ -385,7 +406,6 @@ final class AdminMacTests: MacScreenTestCase {
         MacSettingsRoute.shared.show(.space(inst.id), at: .topic(.levels))
         await see("Committee")
 
-        // Admin's own thread, in the main window, sends you here.
         MacSettingsRoute.shared.choose(.general)
         await gone("Named in")
         await pause(1)
@@ -395,11 +415,14 @@ final class AdminMacTests: MacScreenTestCase {
         XCTAssertEqual(window.toolbarStyle, .unified)
         picture("general-\(look)", whole: true)
 
+        let settings = window!
+        try await chat(inst)
+        window = settings
+
         // Closed, it asks nothing of any space, however often the app comes forward.
         try await closedAsksNothing(inst)
 
         // The card the Mac shows for someone in a chat, with the same two buttons.
-        let settings = window!
         let store = app.spaceLives.live(for: inst).store
         let ben = try XCTUnwrap(store.roster.first { store.displayName(for: $0) == "Ben" }).user_id
         let card = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
