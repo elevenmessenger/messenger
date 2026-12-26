@@ -162,7 +162,7 @@ extension AdminModel {
     private func handKey(_ reply: Data?) async {
         struct In: Decodable { let user_id: String, public_key: String }
         guard let api, let reply, let them = try? JSONDecoder().decode(In.self, from: reply), !them.public_key.isEmpty,
-              let raw = store.instanceKey().flatMap({ Data(base64urlEncoded: $0) }) else { return }
+              let raw = await api.spaceKeyNow(priv: store.instance.userPriv) else { return }
         let wrapped = await Task.detached(priority: .userInitiated) { try? ECIES.wrap(rawKey: raw, recipientPubB64: them.public_key) }.value
         if let wrapped { await api.grantInstanceKey([["user_id": them.user_id, "wrapped": wrapped]]) }
     }

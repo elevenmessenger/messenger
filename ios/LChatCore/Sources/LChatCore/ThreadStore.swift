@@ -1968,16 +1968,14 @@ public final class ThreadStore: ObservableObject {
     /// wrap only to the public key the server has PUBLISHED for that user.
     /// An unseen/forged nudge is simply ignored — the joiner re-nudges.
     public func handleInstanceKeyNudge(userID: String) {
-        guard let api, let ikB64 = instanceKeyB64, !userID.isEmpty else { return }
+        guard let api, instanceKeyB64 != nil, !userID.isEmpty else { return }
+        let priv = instance.userPriv
         Task { [weak self] in
             let people = await api.roster()
             guard let target = people.first(where: { $0.user_id == userID && !$0.public_key.isEmpty }),
-                  let raw = Data(base64urlEncoded: ikB64) else { return }
+                  let raw = await api.spaceKeyNow(priv: priv) else { return }
             let pub = target.public_key
-            let wrapped = await Task.detached(priority: .userInitiated) {
-                try? ECIES.wrap(rawKey: raw, recipientPubB64: pub)
-            }.value
-            guard let wrapped else { return }
+            guard let wrapped = await Task.detached(priority: .userInitiated, operation: { try? ECIES.wrap(rawKey: raw, recipientPubB64: pub) }).value else { return }
             if await api.grantInstanceKey([["user_id": userID, "wrapped": wrapped]]) {
                 await self?.refresh() // the joiner may be new to our roster too
             }
