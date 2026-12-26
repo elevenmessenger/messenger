@@ -187,6 +187,18 @@ final class AdminLevelTests: XCTestCase {
         XCTAssertEqual(AdminPrice(try gold(m)).amount, "")
     }
 
+    func testAServerThatWasNeverSetUpForStripe() async throws {
+        AdminServer.gets["/api/admin/billing"] = ["platform": true, "available": false]
+        let m = await model()
+        XCTAssertFalse(m.levelState.noStripe, "no answer isn't a no")
+        AdminServer.gets["/api/oauth/config"] = [String: Any]()
+        await m.loadLevels()
+        XCTAssertTrue(m.levelState.noStripe)
+        AdminServer.gets["/api/oauth/config"] = ["client_id": "ca_1"]
+        await m.loadLevels()
+        XCTAssertFalse(m.levelState.noStripe)
+    }
+
     func testWhatWasTyped() {
         for (typed, cents) in [("5", 500), (" 7.50 ", 750), ("7,5", 750), ("0.05", 5), ("0", 0), ("", 0), ("5.", 0), ("1.234", 0), ("-5", 0), ("100000", 100_000_00), ("100000.01", 0), ("1e3", 0)] {
             XCTAssertEqual(AdminLevelWords.cents(in: typed), cents, typed)
@@ -197,6 +209,6 @@ final class AdminLevelTests: XCTestCase {
     func testWhatsAskedBeforeTakingSomeoneOut() {
         XCTAssertNil(AdminLevelWords.askTakeOut("Ben", only: false, paid: false))
         XCTAssertEqual(AdminLevelWords.askTakeOut("Ben", only: true, paid: true)?.body,
-                       "Nobody else has the key to it yet, so it could never be used again. If they pay for it, they’ll still be charged until you cancel that in Stripe.")
+                       "Nobody else has the key to it yet, so it could never be used again. Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically.")
     }
 }

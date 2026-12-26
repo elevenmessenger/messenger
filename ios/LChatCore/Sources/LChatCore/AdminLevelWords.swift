@@ -29,10 +29,11 @@ enum AdminLevelWords {
         n == 1 ? "1 person is waiting for their key to this level. They’ll get it when someone who has it is online."
             : "\(n.formatted()) people are waiting for their keys to this level. They’ll get them when someone who has one is online."
     }
-    // Leaving a level doesn't end what someone pays for it. That's between them
-    // and the admin's own Stripe account.
+    // What people pay for a level ends when an admin takes them out of it or
+    // deletes it (internal/messenger/endsubs.go). Something bought once has
+    // nothing to end.
     static func askDelete(_ name: String, paid: Bool) -> AdminWords.Question {
-        AdminWords.Question(title: "Delete “\(name)”? The people in it stay in the space." + (paid ? " Anyone paying for it will still be charged, until you cancel that in Stripe." : ""), yes: delete, destructive: true)
+        AdminWords.Question(title: "Delete “\(name)”? The people in it stay in the space." + (paid ? " Any monthly or yearly payments for it stop straight away. Nothing is refunded automatically." : ""), yes: delete, destructive: true)
     }
 
     static let noKey = "Waiting for their key"
@@ -42,7 +43,7 @@ enum AdminLevelWords {
     static func askTakeOut(_ name: String, only: Bool, paid: Bool) -> AdminWords.Question? {
         guard only || paid else { return nil }
         let why = [only ? "Nobody else has the key to it yet, so it could never be used again." : nil,
-                   paid ? "If they pay for it, they’ll still be charged until you cancel that in Stripe." : nil].compactMap { $0 }
+                   paid ? "Any monthly or yearly payment they make for it stops straight away. Nothing is refunded automatically." : nil].compactMap { $0 }
         return AdminWords.Question(title: "Remove \(name) from this level?", body: why.joined(separator: " "), yes: takeOut, destructive: true)
     }
 
@@ -79,7 +80,7 @@ enum AdminLevelWords {
     // END ADMIN_WORDS
 
     /// Stripe sends people back to the page they set off from, so that has to be
-    /// one in a browser.
+    /// one in a browser. Not on a server where that couldn't work either: `cantConnect`.
     static let inBrowser = "To connect Stripe, open Admin in a browser."
 
     /// What was typed, or 0. The most is what the server takes.

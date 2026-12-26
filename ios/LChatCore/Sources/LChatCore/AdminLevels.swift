@@ -30,6 +30,8 @@ struct AdminPrice: Equatable {
 
 struct AdminLevelState {
     var pay: AdminPay?
+    /// The server has said it was never set up for Stripe.
+    var noStripe = false
     var failed = false
     var turn = 0
     var newName = ""
@@ -64,6 +66,10 @@ extension AdminModel {
         levelState.failed = false
         levelState.pay = p
         levels = r.tiers ?? []
+        guard p.platform == true, p.available != true else { return }
+        // What the web asks before it offers the trip. No answer isn't a no.
+        struct Way: Decodable { let client_id: String? }
+        if let way = await api.adminRead("/api/oauth/config" + token + "&service=stripe", Way.self).value { levelState.noStripe = (way.client_id ?? "").isEmpty }
     }
 
     /// Everything a change to a level shows up in.
