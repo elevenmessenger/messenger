@@ -439,16 +439,17 @@ them announced to the other person:
   only they can read it** — the server can't, and neither can anyone else.
   Admins get a Reports inbox in the Admin app with clear next steps — dismiss,
   send a warning, remove someone from a group, an access level, or the space —
-  and an audit log records every moderation action. Be honest if asked: a
-  report is one side of a story, and the inbox says so — admins read them and
-  use their judgment.
+  and every moderation action is listed under "What admins have done", in
+  Reports. Be honest if asked: a report is one side of a story, and the inbox
+  says so — admins read them and use their judgment.
 - **Admins hold the last rungs**: "Remove & ban" keeps a removed member out —
   their key can't rejoin through any invite — and every report shows who
   invited the person, so a bad invite chain is visible.
 - **Quiet spam brakes** are always on: far above any human pace, a flood of
   messages, new chats, or invites simply stops landing (admins are exempt, and
   day-one members can't mass-DM). The "members can invite" switch is the panic
-  lever in a spam wave, and flipping it is recorded in the audit log.
+  lever in a spam wave, and flipping it is listed under "What admins have
+  done".
 
 ---
 
@@ -933,17 +934,18 @@ which admins see in their sidebar.
 - **Group name / server photo / description** — the space's branding (§1);
   sealable from the Admin app's **Privacy** section.
 - **Who can invite** — off by default (admin-only); turn it on to let members
-  invite each other. Takes effect immediately, and flips are recorded in the
-  audit log.
+  invite each other. Takes effect immediately, and flips are listed under
+  "What admins have done".
 - **Access levels** — create levels, assign members, price a level (§16).
 - **Payments** — link the space's own Stripe account, one click (§16).
 - **Features** — the toggles: AI, bots, apps, and "let members make their own
   apps" (§14–15).
 - **Reports** — the moderation inbox (§8): each report with clear next steps
   (dismiss, warn, remove from a group / an access level / the space, remove &
-  ban), a note of who invited the reported person, and an audit log of every
-  moderation action. Admins get a throttled notification when reports come in
-  — a burst means one banner with the waiting count, not a pile.
+  ban), a note of who invited the reported person, and "What admins have done",
+  the list of every moderation action. Admins get a throttled notification
+  when reports come in — a burst means one banner with the waiting count, not a
+  pile.
 - **Updates** — the space's release channel, the update stream (release notes
   as a chat view — where "what's new" lives), a heads-up notification when a
   release is on the way, and the **"stay on major version"** control: leave it
