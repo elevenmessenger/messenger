@@ -55,7 +55,7 @@ createServer(async (req, res) => {
     const { entries } = await (await fetch(s.url + "/api/changelog?token=" + s.token)).json();
     const kind = at.searchParams.get("kind"), note = entries.sort((a, b) => (a.id < b.id ? -1 : 1)).at(-2);
     out = kind === "notes"
-      ? { push: { title: "What's new in " + NAME, changelog: true, kind, space: mark, note: note.id }, words: note.text.replace(/^🤖\s+/u, "").split(/[\n`*_[]/)[0].slice(0, 40).trim() }
+      ? { push: { title: "What's new in Eleven", changelog: true, kind, space: mark, note: note.id }, words: note.text.replace(/^🤖\s+/u, "").split(/[\n`*_[]/)[0].slice(0, 40).trim() }
       : { push: { title: "New report", changelog: true, kind, space: mark }, words: "" };
   }
   res.setHeader("Content-Type", "application/json");

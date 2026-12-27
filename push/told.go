@@ -36,13 +36,21 @@ import (
 // missed when it wakes, and its admins have mostly been told by then.
 const toldDays = 180
 
+// The title when a phone is told once for all of its owner's spaces. A space
+// always sends a title with its own name in it, and that one stays wherever the
+// phone still gets a banner from each: no list, Web Push, or a server with its
+// own Apple key. Only the relay knows which it is. "What's new in " is how an
+// app from before `kind` tells release notes from the rest.
+const toldTitle = "What's new in Eleven"
+
 func (s *Server) sendBanner(deviceToken string, sandbox bool, a apns.Alert) error {
 	if a.Kind != apns.KindNotes || a.Note == "" {
 		return s.apns.SendAlert(deviceToken, sandbox, a)
 	}
 	defer s.told.lock(toldHash(deviceToken, ""))()
 
-	if len(a.Notes) == 0 {
+	listed := len(a.Notes) > 0
+	if !listed {
 		// A space from before the list. There may be more in it than its first
 		// note, so it always goes, and only the first is known to be told.
 		a.Notes = []apns.Note{{ID: a.Note}}
@@ -54,6 +62,9 @@ func (s *Server) sendBanner(deviceToken string, sandbox bool, a apns.Alert) erro
 			texts[i] = n.Text
 		}
 		a.Body, a.Note, a.Notes = apns.CutBody(strings.Join(texts, "\n\n")), fresh[0].ID, fresh
+	}
+	if listed {
+		a.Title = toldTitle
 	}
 	if err := s.apns.SendAlert(deviceToken, sandbox, a); err != nil {
 		return err

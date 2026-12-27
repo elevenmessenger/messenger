@@ -109,6 +109,13 @@ final class AdminNotesTests: XCTestCase {
     let from = banner("What's new in Choir", ["space": AdminBanner.mark("tok-b"), "kind": "notes"])
     XCTAssertEqual(from?.space(in: all, open: a), b)
     XCTAssertEqual(AdminBanner.mark("tok-b"), "efa1cd32d437a4dd") // internal/apns SpaceMark says the same
+    // The title doesn't name the space, so the mark alone decides, even with a
+    // space of that very name. No space here has the mark: stay put.
+    let eleven = space("Eleven", token: "tok-d")
+    let named = banner("What's new in Eleven", ["space": AdminBanner.mark("tok-b"), "kind": "notes"])
+    XCTAssertEqual(named?.space(in: all + [eleven], open: a), b)
+    XCTAssertEqual(named?.isNotes, true)
+    XCTAssertEqual(banner("What's new in Eleven", ["space": "0000", "kind": "notes"])?.space(in: all, open: a), a)
     // An older space sends no mark: its name will do, if only one has it.
     XCTAssertEqual(banner("What's new in Rowing")?.space(in: all, open: a), c)
     XCTAssertEqual(banner("What's new in Choir")?.space(in: all, open: c), c, "two have that name, so it stays put")

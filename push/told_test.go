@@ -31,7 +31,8 @@ type toldRig struct {
 	mu     sync.Mutex
 	got    []string // "phone|first note|text", what Apple took
 	asked  int
-	refuse int // how many more to refuse
+	refuse int    // how many more to refuse
+	title  string // of the last one
 }
 
 func newToldRig(t *testing.T) *toldRig {
@@ -62,6 +63,7 @@ func newToldRig(t *testing.T) *toldRig {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		r.title = p.APS.Alert.Title
 		r.got = append(r.got, strings.TrimPrefix(req.URL.Path, "/3/device/")+"|"+p.Note+"|"+p.APS.Alert.Body)
 	}))
 	t.Cleanup(r.apple.Close)
@@ -102,7 +104,7 @@ func tell(phone string, ids ...string) string {
 		notes = append(notes, apns.Note{ID: id, Text: "about " + id})
 		texts = append(texts, "about "+id)
 	}
-	b, _ := json.Marshal(map[string]any{"device_token": phone, "changelog": true, "title": "What's new",
+	b, _ := json.Marshal(map[string]any{"device_token": phone, "changelog": true, "title": "What's new in Choir",
 		"body": strings.Join(texts, "\n\n"), "kind": "notes", "space": "0011", "note": ids[0], "notes": notes})
 	return string(b)
 }
@@ -299,5 +301,23 @@ func TestToldKeepsNothingToRead(t *testing.T) {
 	_ = r.db.sql.QueryRow(`SELECT count(*) FROM told_notes WHERE hash = ?`, hash).Scan(&n)
 	if n != 0 {
 		t.Fatal("a hash past its day is still there")
+	}
+}
+
+// One banner for all of someone's spaces names Eleven. One per space keeps the
+// name that tells them apart.
+func TestToldTitle(t *testing.T) {
+	r := newToldRig(t)
+	space := r.space("s")
+	for _, c := range []struct{ why, body, want string }{
+		{"told once", tell(liveDevice, "n1"), "What's new in Eleven"},
+		{"some of it known", tell(liveDevice, "n1", "n2"), "What's new in Eleven"},
+		{"no list", `{"device_token":"` + liveDevice + `","changelog":true,"title":"What's new in Choir","body":"b","kind":"notes","note":"n3"}`, "What's new in Choir"},
+		{"an older space", `{"device_token":"` + liveDevice + `","changelog":true,"title":"What's new in Choir","body":"b"}`, "What's new in Choir"},
+		{"a report", `{"device_token":"` + liveDevice + `","changelog":true,"title":"New report in Choir","body":"b","kind":"report"}`, "New report in Choir"},
+	} {
+		if a := r.send(space, c.body); a != 200 || r.title != c.want {
+			t.Errorf("%s: %d, title %q, want %q", c.why, a, r.title, c.want)
+		}
 	}
 }
