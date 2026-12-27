@@ -47,6 +47,8 @@ type Server struct {
 	// a fleet-wide backstop against a single compromised token flooding Apple.
 	perInstance *rateLimiter
 	global      *rateLimiter
+
+	told phoneLocks // one release note banner at a time per phone (told.go)
 }
 
 func main() {
@@ -194,6 +196,8 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 		Kind  string `json:"kind"`
 		Space string `json:"space"`
 		Note  string `json:"note"`
+		// 🤖 Every release note the banner tells of (told.go).
+		Notes []apns.Note `json:"notes"`
 		// 🤖 An approval ping from the home server (home/approvalpush.go):
 		// "A device wants to open your spaces" on the person's other devices. The relay
 		// owns the words (apns.BuildApprovalPayload) — the caller sends none,
@@ -220,8 +224,8 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 	if body.Approval {
 		err = s.apns.SendApproval(body.DeviceToken, body.Sandbox)
 	} else if body.Changelog {
-		err = s.apns.SendAlert(body.DeviceToken, body.Sandbox, apns.Alert{
-			Title: body.Title, Body: body.Body, Kind: body.Kind, Space: body.Space, Note: body.Note,
+		err = s.sendBanner(body.DeviceToken, body.Sandbox, apns.Alert{
+			Title: body.Title, Body: body.Body, Kind: body.Kind, Space: body.Space, Note: body.Note, Notes: body.Notes,
 		})
 	} else {
 		err = s.apns.Send(body.DeviceToken, body.Sandbox, body.Thread, body.Blob, body.ID, body.At)

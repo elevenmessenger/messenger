@@ -2,6 +2,10 @@ package messenger
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -165,5 +169,64 @@ func TestAPNsAnnounceReachesOnlyAdmins(t *testing.T) {
 	s.pushJoinNotice()
 	if stub.last.Kind != apns.KindJoin {
 		t.Fatalf("a request to join: kind %q", stub.last.Kind)
+	}
+}
+
+// 🤖 What a space tells the relay about release notes: every one in the banner,
+// so a phone that knows some of them is told only of the rest (push/told.go).
+func TestAnnounceListsItsNotes(t *testing.T) {
+	_, s := newTestServer(t)
+	var sent []map[string]any
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m map[string]any
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRelayBody)).Decode(&m)
+		sent = append(sent, m)
+	}))
+	defer relay.Close()
+	s.apns = relaySender{url: relay.URL, http: relay.Client()}
+	tok := mintDeviceToken(t, s.db, "Ada")
+	uid, _ := s.db.deviceTokenUser(tok)
+	_ = s.db.setUserRole(uid, "admin")
+	if err := s.db.addAPNsToken(APNsToken{APNsToken: "aa", Token: tok}); err != nil {
+		t.Fatal(err)
+	}
+	announce := func(entries ...ChangelogEntry) map[string]any {
+		t.Helper()
+		sent = nil
+		_ = s.db.setConfig(changelogAnnouncedKey, `["old"]`)
+		s.changelog = entries
+		s.announceChangelog()
+		if len(sent) != 1 || sent[0]["kind"] != "notes" {
+			t.Fatalf("sent %v, want one banner", sent)
+		}
+		return sent[0]
+	}
+
+	m := announce(ChangelogEntry{ID: "old", Text: "Old."}, ChangelogEntry{ID: "a", Text: "🤖 First."}, ChangelogEntry{ID: "b", Text: "Second."})
+	got, _ := json.Marshal(m["notes"])
+	if want := `[{"id":"a","text":"First."},{"id":"b","text":"Second."}]`; string(got) != want || m["note"] != "a" {
+		t.Fatalf("notes %s (first %v), want %s", got, m["note"], want)
+	}
+
+	// Asleep for forty notes, each a long one: still listed, and still accepted.
+	var many []ChangelogEntry
+	for i := range 40 {
+		many = append(many, ChangelogEntry{ID: fmt.Sprintf("2026-12-27-a-note-with-a-long-name-%02d", i), Text: strings.Repeat("word ", 300)})
+	}
+	if l, _ := announce(many...)["notes"].([]any); len(l) != 40 {
+		t.Fatalf("%d notes listed, want 40", len(l))
+	}
+	// Too many to list: the banner goes without, never not at all.
+	for i := range 200 {
+		many = append(many, ChangelogEntry{ID: fmt.Sprintf("2026-12-28-a-note-with-a-long-name-%03d", i), Text: "Word."})
+	}
+	if m := announce(many...); m["notes"] != nil || m["body"] == "" {
+		t.Fatalf("notes %v, body %q", m["notes"], m["body"])
+	}
+	// The other banners carry no list.
+	sent = nil
+	s.pushReportNotice()
+	if len(sent) != 1 || sent[0]["notes"] != nil {
+		t.Fatalf("a report: %v", sent)
 	}
 }

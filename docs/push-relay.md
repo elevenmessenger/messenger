@@ -56,7 +56,8 @@ can't drift (a `BuildPayload` byte-stability test pins the NSE contract).
    relay is content-blind and logs only `{instance label, outcome, latency}` —
    never the bearer token, device token, `thread`, `blob`, JWT, or `.p8`, and
    never its outbound Apple URL (the device token rides in that URL path). It
-   persists **no push traffic** — the only state is the minted-token table.
+   persists **no push traffic** — the only state is the minted-token table and
+   the hashes of § One "What's new" per phone.
 
 2. **A single point of failure for iOS push.** The relay is stateful (SQLite +
    disk → single instance, like `home/`), so an outage pauses iOS notifications
@@ -96,6 +97,36 @@ can't drift (a `BuildPayload` byte-stability test pins the NSE contract).
   🤖 `DeviceTokenNotForTopic` (the token belongs to an app with another bundle
   id) is a 410 too, but only once Apple has taken a push from this relay since
   it started: a mistyped topic gets that same answer for every token.
+
+## 🤖 One "What's new" per phone
+
+Each space tells its own admins of new release notes, so an admin of ten spaces
+used to be told ten times. The relay is the one place that sees all of those
+banners, so it sends the first and drops the rest (`push/told.go`):
+
+- The space lists every note the banner tells of: `"notes": [{"id", "text"}]`,
+  beside the title and body it has always sent. A space that has been asleep
+  tells of several at once, and the phone may know some of them: it's sent the
+  texts of the others. The list is for the relay and is never passed to Apple.
+- A note counts as told once Apple has taken the banner. The other spaces'
+  banners for that phone wait for the answer, so if Apple refuses the first, the
+  next one goes instead. A crash, or two relays running for a moment during a
+  deploy, can repeat a note, never lose one.
+- A dropped banner is answered with an ordinary 200: nothing to retry, nothing to
+  prune, and it's logged like any other.
+- Only `"kind": "notes"`. Everything else always goes. So does a banner with no
+  list, from a space on an older version.
+
+What's kept is a hash of the device token and the note's id, and the day it can
+go, 180 days on (a space can be asleep for months). There's no space in it, two
+hashes can't be told to be the same phone without that phone's token, and the
+expiry is a whole day so it can't be matched to a push by its time.
+
+A self-hoster with their own Apple key (direct mode) has no relay, so each of
+their spaces still tells its admins. So does a browser: Web Push goes straight
+from the space to the browser's own push service.
+
+**Order:** the relay first, then the spaces. An older relay ignores the list.
 
 ## 🤖 Approval pings from home
 

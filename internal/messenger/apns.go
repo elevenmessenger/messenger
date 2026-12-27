@@ -147,12 +147,25 @@ func (r relaySender) sendAlert(deviceToken string, sandbox bool, a apns.Alert) e
 	// NSE can't decrypt it, so the admin sees the generic "New message"
 	// placeholder until the relay is redeployed. Degraded, never broken. One
 	// that predates kind/space/note drops them, and a tap opens Admin as before.
-	return r.post(map[string]any{
+	fields := map[string]any{
 		"device_token": deviceToken, "sandbox": sandbox,
 		"changelog": true, "title": a.Title, "body": a.Body,
 		"kind": a.Kind, "space": a.Space, "note": a.Note,
-	})
+	}
+	// 🤖 The list lets the relay skip what this phone has already been told by
+	// another space. One too long for the relay to accept is left out, and the
+	// banner is sent whatever the phone knows.
+	if len(a.Notes) > 0 {
+		fields["notes"] = a.Notes
+		if b, _ := json.Marshal(fields); len(b) > maxRelayBody {
+			delete(fields, "notes")
+		}
+	}
+	return r.post(fields)
 }
+
+// maxRelayBody is push/main.go's maxPushBytes.
+const maxRelayBody = 8 << 10
 
 func (r relaySender) post(fields map[string]any) error {
 	body, _ := json.Marshal(fields)
@@ -248,9 +261,7 @@ func (s *Server) apnsAnnounce(a apns.Alert, recipients map[string]bool) int {
 		log.Println("apns: list tokens:", err)
 		return 0
 	}
-	if r := []rune(a.Body); len(r) > 800 {
-		a.Body = string(r[:800]) + "…"
-	}
+	a.Body = apns.CutBody(a.Body)
 	return s.apnsSendSelected("changelog", tokens, "", false, recipients, func(t APNsToken) error {
 		a := a
 		a.Space = apns.SpaceMark(t.TokenHash)

@@ -213,7 +213,25 @@ type Alert struct {
 	Kind        string // KindNotes, KindReport, KindJoin or KindRelease
 	Space       string // SpaceMark of the receiving device: which space this is
 	Note        string // the first release note it tells of (KindNotes)
+	Notes       []Note // every one it tells of, oldest first: for the relay, never sent to Apple
 }
+
+// Note is one release note in a banner. The relay uses the list to tell each
+// phone of a note once, however many of its spaces announce it (push/told.go).
+type Note struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+// CutBody keeps a banner's text inside Apple's 4 KB for the whole payload.
+func CutBody(s string) string {
+	if r := []rune(s); len(r) > maxBody {
+		return string(r[:maxBody]) + "…"
+	}
+	return s
+}
+
+const maxBody = 800
 
 const (
 	KindNotes   = "notes"
