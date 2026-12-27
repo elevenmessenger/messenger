@@ -286,7 +286,9 @@ const cases = {
         return;
       }
       holding = false;
-      await again.click();
+      // Anything that changes in the space, by another case, reads it all again:
+      // then the page is drawn already, and there's nothing to press.
+      await again.click({ timeout: 5000 }).catch(async (e) => { if (await again.count()) throw e; });
       await drawn().waitFor();
       assert.equal(await it.count(), 0, api);
     }));
@@ -297,21 +299,25 @@ const cases = {
       const told = page.locator(".adminpage-main p:visible", { hasText: "This page couldn’t be loaded." });
       const drawn = page.locator(".adminpage-main a:visible", { hasText: "Old Name" }), now = page.locator(".adminpage-main a:visible", { hasText: "New Name" });
       const answer = (r, label) => r.fulfill({ json: { users: [{ id: "x", label, joined: true, role: "member" }] } });
-      await page.route("**/api/admin/users", (r) => { held.push(r); });
+      // Another case changing the space starts a read too, and Safari sends one
+      // request for two alike: so only the first is counted on, and any others
+      // are answered together.
+      let go;
+      const gone = new Promise((yes) => { go = yes; });
+      await page.route("**/api/admin/users", (r) => { if (held.push(r) > 1) gone.then(() => answer(r, "New Name")); });
       await page.evaluate(() => { location.hash = "#admin/people"; });
       await told.waitFor({ timeout: 40_000 });
-      const before = held.length;
       await page.locator(".adminpage-main button:visible", { hasText: "Try again" }).click();
-      await until("asked again", () => held.length, (n) => n > before);
+      await until("asked again", () => held.length, (n) => n > 1);
       if (first === "the old answer comes first") {
         await answer(held[0], "Old Name");
         await drawn.waitFor();
         assert.equal(await told.count(), 0, "drawn without waiting for the new one");
-        for (const r of held.slice(1)) await answer(r, "New Name");
+        go();
         await now.waitFor();
         assert.equal(await drawn.count(), 0);
       } else {
-        for (const r of held.slice(1)) await answer(r, "New Name");
+        go();
         await now.waitFor();
         await answer(held[0], "Old Name");
         await sleep(600);
