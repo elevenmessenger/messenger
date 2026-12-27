@@ -11,10 +11,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// DB holds the relay's only state: the set of per-instance bearer tokens the
-// admin has minted. It stores NO push traffic — no device tokens, threads, or
-// blobs ever touch disk. Tokens are stored hashed (cf. the messenger's admin
-// token), so a stolen DB yields no live credential.
+// DB holds the relay's state: the set of per-instance bearer tokens the admin
+// has minted, and which release notes a phone has been told of, as hashes
+// (told.go). It stores NO push traffic — no device tokens, threads, or blobs
+// ever touch disk. Tokens are stored hashed (cf. the messenger's admin token),
+// so a stolen DB yields no live credential.
 type DB struct{ sql *sql.DB }
 
 func openDB(path string) (*DB, error) {
@@ -48,7 +49,11 @@ CREATE TABLE IF NOT EXISTS relay_tokens (
   token_hash   TEXT NOT NULL UNIQUE,  -- sha256(bearer token); the secret itself is never stored
   created_at   INTEGER NOT NULL,
   last_used_at INTEGER
-);`)
+);
+CREATE TABLE IF NOT EXISTS told_notes (
+  hash    TEXT PRIMARY KEY,   -- of the device token and one release note's id (told.go)
+  expires INTEGER NOT NULL    -- a whole day, so a row can't be matched to a push by its time
+) WITHOUT ROWID;`)
 	return err
 }
 
