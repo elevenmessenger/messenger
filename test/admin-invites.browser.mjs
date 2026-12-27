@@ -197,9 +197,24 @@ const cases = {
     await until("Grace to go", () => page.getByRole("button", { name: "Let Grace in" }).count(), (n) => n === 0);
     assert.equal(await page.evaluate(() => document.activeElement.tagName), "H2", "the next one");
     assert.equal(db(`SELECT count(*) FROM join_requests WHERE link_id='${id}' AND status='approved'`), "1");
+    // The list changes while the focus is on somebody: it stays with them, or
+    // goes to whoever's left if another admin has answered them.
+    const heading = (who) => page.locator(".adminasking h2", { hasText: who }), nobody = db(`SELECT id FROM join_requests WHERE link_id='${id}' ORDER BY rowid DESC LIMIT 1`);
+    const elsewhere = async () => {
+      await post(`/api/admin/join-requests/${nobody}/decline`, {}, others.token);
+      await until("answered elsewhere", () => heading("Someone").count(), (n) => n === 0);
+    };
+    await heading("Hugo").focus();
+    await elsewhere();
+    assert.equal(await focused(page), "Hugo");
+    db(`UPDATE join_requests SET status='pending' WHERE id='${nobody}'`);
+    await page.evaluate(async () => (await import("/static/adminway.js")).adminFrame({ type: "join_request_decided" }));
+    await heading("Someone").waitFor();
+    assert.equal(await focused(page), "Hugo");
+    await heading("Someone").focus();
+    await elsewhere();
+    assert.equal(await focused(page), "Hugo", "the one who's left");
     await page.getByRole("button", { name: "Decline Hugo" }).click();
-    await until("Hugo to go", () => page.getByRole("button", { name: "Decline Hugo" }).count(), (n) => n === 0);
-    await page.getByRole("button", { name: "Decline Someone" }).click();
     await until("no one", () => focused(page), (t) => t === "No one’s waiting.");
     // Whoever came in by a link is on its page for a week.
     await page.locator(".adminpage-up").click();
