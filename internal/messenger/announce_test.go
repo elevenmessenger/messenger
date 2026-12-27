@@ -159,9 +159,6 @@ func TestAPNsAnnounceReachesOnlyAdmins(t *testing.T) {
 	mark, _ := json.Marshal(ids)
 	_ = s.db.setConfig(changelogAnnouncedKey, string(mark))
 	s.announceChangelog()
-	if stub.last.Title != "What's new in Eleven" {
-		t.Fatalf("title %q names something else", stub.last.Title)
-	}
 	if want := s.changelog[len(s.changelog)-2].ID; stub.last.Kind != apns.KindNotes || stub.last.Note != want {
 		t.Fatalf("release notes: kind %q, note %q, want %q", stub.last.Kind, stub.last.Note, want)
 	}

@@ -112,6 +112,10 @@ banners, so it sends the first and drops the rest (`push/told.go`):
   banners for that phone wait for the answer, so if Apple refuses the first, the
   next one goes instead. A crash, or two relays running for a moment during a
   deploy, can repeat a note, never lose one.
+- The one that's sent is titled "What's new in Eleven". The space's own title,
+  with its name in it, stays on any banner that still comes from each space: one
+  with no list, Web Push, and direct mode. The space can't tell which it is, so
+  the relay sets the title.
 - A dropped banner is answered with an ordinary 200: nothing to retry, nothing to
   prune, and it's logged like any other.
 - Only `"kind": "notes"`. Everything else always goes. So does a banner with no
