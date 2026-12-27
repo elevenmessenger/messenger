@@ -124,7 +124,12 @@ func (s *Server) announceChangelog() (fresh, sent int) {
 	// The same banner over APNs to the admins' iPhones (apnsAnnounce truncates
 	// tighter for the OS cap; no-op when APNs isn't configured). Plaintext by
 	// the same branding-class argument as the Web Push payload above.
-	sent += s.apnsAnnounce(apns.Alert{Title: title, Body: body, Kind: apns.KindNotes, Note: notes[0].ID, Notes: shortNotes(notes)}, recipients)
+	//
+	// 🤖 It names Eleven, not the space: a phone is told once for all of its
+	// owner's spaces. A tap finds the space by its mark (AdminBanner.swift), and
+	// "What's new in " is what tells an app release notes from the rest when a
+	// space doesn't say.
+	sent += s.apnsAnnounce(apns.Alert{Title: "What's new in Eleven", Body: body, Kind: apns.KindNotes, Note: notes[0].ID, Notes: shortNotes(notes)}, recipients)
 	log.Printf("changelog: announced %d entr(y/ies) to %d admin subscription(s)", len(texts), sent)
 	return len(texts), sent
 }
