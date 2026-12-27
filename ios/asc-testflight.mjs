@@ -72,13 +72,15 @@ const notesPath = process.env.LCHAT_RELEASE_NOTES_MD;
 if (notesPath) {
   const whatsNew = readFileSync(notesPath, "utf8").replace(/^🤖\s*/, "").trim().slice(0, 4000);
   const locales = await api(`/v1/builds/${built.id}/betaBuildLocalizations`);
-  const existing = locales.data.find((l) => l.attributes.locale === "en-US");
-  if (existing) {
-    await api(`/v1/betaBuildLocalizations/${existing.id}`, {
+  // 🤖 Every language Apple lists, not only en-US: the app's own is en-GB, and
+  // its testers were shown nothing.
+  for (const l of locales.data) {
+    await api(`/v1/betaBuildLocalizations/${l.id}`, {
       method: "PATCH",
-      body: { data: { type: "betaBuildLocalizations", id: existing.id, attributes: { whatsNew } } },
+      body: { data: { type: "betaBuildLocalizations", id: l.id, attributes: { whatsNew } } },
     });
-  } else {
+  }
+  if (!locales.data.some((l) => l.attributes.locale === "en-US")) {
     await api("/v1/betaBuildLocalizations", {
       method: "POST",
       body: {
