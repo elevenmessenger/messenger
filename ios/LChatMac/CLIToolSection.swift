@@ -30,8 +30,7 @@ struct MacAdvancedSettingsView: View {
             PerfSettingsSection()
         }
         .formStyle(.grouped)
-        // No frame — the Settings window's single fixed size lives on the
-        // TabView (LChatMacApp), same as every other pane.
+        // No frame: MacSettingsWindow sizes every pane.
     }
 }
 

@@ -883,9 +883,10 @@ struct NativeChatView: View {
             .accessibilityAddTraits(t.kind == "dm" ? .isButton : [])
             Spacer()
             // A companion app's view switch (web: Chat | Split | Interface) —
-            // hand-rolled segments so the View segment can be the app's own
-            // avatar (a stock segmented control only takes text/images).
-            if isCompanion(t) {
+            // hand-rolled, so View can be the app's own avatar.
+            if t.isAdminChat {
+                MacAdminSettingsButton(space: instance)
+            } else if isCompanion(t) {
                 appModeSwitch(t)
             } else if t.kind == "group" {
                 // A group with shared apps gets the same bar, its third
@@ -1037,9 +1038,8 @@ struct NativeChatView: View {
     }
 
     private func appModeBinding(_ t: ChatThread) -> Binding<AppViewMode> {
-        // First open honours the app's own defaultView ("interface" is how
-        // Admin opens on its console; the web's appDefaultView) — after that
-        // the member's per-session choice sticks.
+        // First open honours the app's own defaultView (the web's
+        // appDefaultView); after that the member's per-session choice sticks.
         Binding(get: { appModes[t.id] ?? initialMode(t) },
                 set: { appModes[t.id] = $0 })
     }
@@ -1147,6 +1147,8 @@ struct NativeChatView: View {
             ElevenConversationPane(instance: instance, thread: thread, store: store,
                                    selectedID: $selectedID)
                 .id(thread.id + "|" + thread.threadKeyB64 + "|eleven")
+        } else if let thread = selectedThread, thread.isAdminChat { // 🤖 only updates
+            nativeFeed(thread).task(id: thread.id) { await AdminNotes.bring(instance, thread: thread, myUserId: store.myUserId) }
         } else if let thread = selectedThread, thread.isApp {
             // Takeover mini-apps get the app's own interface, full pane —
             // never the raw native event-log feed. Schema-described apps
@@ -1212,31 +1214,10 @@ struct NativeChatView: View {
                     .font(.system(size: 19, weight: .bold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                // menuStyle(.button) + plain buttonStyle: the label lays out
-                // as OUR view (glyph centered in its 30pt box) — the
-                // borderless-button style added its own asymmetric insets.
-                Menu {
-                    Button("Edit Profile…") { showSpaceProfile = true }
-                    Divider()
-                    Button("New Chat…") { showNewChat = true }
-                    Button(notificationsDenied ? "Notifications Off — Open Settings…"
-                                               : "Enable Notifications…") {
-                        requestNotifications()
-                    }
-                    Divider()
-                    Button("Invite Someone…") { showInvite = true }
-                    Button("Discover Groups…") { showDiscover = true }
-                    Button("Refresh") { Task { await store.refresh() } }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .medium))
-                        .frame(width: 30, height: 30, alignment: .center)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .hoverCircle()
+                SpaceMenu(store: store, notificationsDenied: notificationsDenied,
+                          editProfile: { showSpaceProfile = true }, newChat: { showNewChat = true },
+                          notifications: { requestNotifications() },
+                          invite: { showInvite = true }, discover: { showDiscover = true })
                 Button {
                     showNewChat = true
                 } label: {

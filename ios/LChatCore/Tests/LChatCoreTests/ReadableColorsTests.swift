@@ -31,6 +31,7 @@ final class ReadableColorsTests: XCTestCase {
             for page in pages(dark: dark) {
                 XCTAssertGreaterThanOrEqual(shade(ReadableColor.secondary, dark: dark).contrast(on: page), 4.5, "grey, dark \(dark)")
                 XCTAssertGreaterThanOrEqual(shade(ReadableColor.accentText, dark: dark).contrast(on: page), 4.5, "link, dark \(dark)")
+                XCTAssertGreaterThanOrEqual(shade(ReadableColor.danger, dark: dark).contrast(on: page), 4.5, "red, dark \(dark)")
             }
             XCTAssertGreaterThanOrEqual(shade(ReadableColor.accentText, dark: dark).contrast(on: button), 4.5, "button, dark \(dark)")
             XCTAssertGreaterThanOrEqual(Shade.white.contrast(on: shade(ReadableColor.accentFill, dark: dark)), 4.5, "Allow, dark \(dark)")

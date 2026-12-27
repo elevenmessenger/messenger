@@ -23,6 +23,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         public let presence: String?   // "presence" frames: "online" | "away" | "offline"
         public let last_read_at: Int64?    // "read" frames: our watermark, moved on another device
         public let kind: String?       // "apps_changed" frames: "created" | "updated" | "removed"
+        public let n: Int?             // "report_notice" frames: how many are waiting
         // The wire text this frame decoded from, attached after decode (never
         // a server field — CodingKeys excludes it): debug surfaces show what
         // actually arrived, fields the lenient decode ignores included.
@@ -30,7 +31,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
 
         private enum CodingKeys: String, CodingKey {
             case type, thread_id, id, created_at, blob, edited_at, ephemeral,
-                 user_id, presence, last_read_at, kind
+                 user_id, presence, last_read_at, kind, n
         }
     }
 
@@ -48,6 +49,8 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
     public static var appIsActive: () -> Bool = { true }
 
     private let url: URL
+    private let baseURL: URL
+    private let token: String
     private let origin: String
     // The space's host, for the ledger: which space a reconnect belongs to.
     // Never the URL itself (its query carries the device token).
@@ -81,6 +84,8 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         comps.queryItems = [URLQueryItem(name: "token", value: token)]
         guard let url = comps.url else { return nil }
         self.url = url
+        self.baseURL = baseURL
+        self.token = token
         var o = "\(baseURL.scheme ?? "https")://\(baseURL.host ?? "")"
         if let port = baseURL.port { o += ":\(port)" }
         self.origin = o
@@ -242,6 +247,9 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
                     // gone) — reconnect with backoff and let the consumer refetch
                     // what it missed.
                     self.failures += 1
+                    if failure == "http 403" { // 🤖 signed out elsewhere, or removed? The list may do better
+                        Task { [baseURL = self.baseURL, token = self.token] in await SpaceKeys.ask(baseURL, about: token) }
+                    }
                     Perf.event("socket.reconnect", detail: "\(self.host) \(failure)")
                     self.onStatus?("reconnecting…")
                     let delay = Self.retryDelay(afterFailures: self.failures)

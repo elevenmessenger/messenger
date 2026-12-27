@@ -10,6 +10,7 @@ struct ThreadListView: View {
     @State private var showSettings = false
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
+    @ObservedObject private var signedOut = SignedOutBySpace.shared
     @Binding var path: [Route]
     @State private var showNew = false
     @State private var search = ""
@@ -65,6 +66,7 @@ struct ThreadListView: View {
             if search.trimmingCharacters(in: .whitespaces).isEmpty {
                 ThreadListCollection(
                     threads: visibleThreads,
+                    signedOut: signedOut.contains(store.instance),
                     // Idempotent push (issue #580): while the main thread is
                     // stalled a member's taps queue, and each ran append — so
                     // "back" surfaced a phantom second copy of the chat. Skip
@@ -211,7 +213,7 @@ struct ThreadListView: View {
             }
         }
         .sheet(isPresented: $showNew) {
-            NewChatView(store: store) { newID in path.append(.thread(newID)) }
+            NewChatView(store: store, onAdmin: { path.append(.admin(.home)) }) { newID in path.append(.thread(newID)) }
         }
         .sheet(isPresented: $showSettings) {
             ServerSettingsSheet(store: store)
@@ -256,10 +258,10 @@ struct ThreadListView: View {
             }
         }
         .onAppear { shareFiles = ShareInbox.pending() }
-        // Keyed on the instance: when the store swaps in place (switching server),
+        // Keyed on the instance (and 🤖 its token): when the store swaps in place (switching server),
         // SwiftUI reuses this view, so an un-keyed .task would not re-fire and the new
         // server's chats would never load.
-        .task(id: store.instance.id) {
+        .task(id: store.instance.id + store.instance.deviceToken) {
             await NativeFeedModelCache.shared.pollIntegrity(for: store.instance)
             await load()
         }
@@ -449,12 +451,19 @@ struct ThreadListView: View {
     // message activity — including a brand-new member's first message —
     // debounce-refreshes the list without waiting for a pull.
     @State private var liveSocket: ChatSocket?
+    @State private var liveToken = ""
     @State private var refreshPending = false
 
     private func startLive() {
+        if liveToken != store.instance.deviceToken { // 🤖 a replaced token's socket can only fail
+            liveSocket?.stop()
+            liveSocket = nil
+        }
         guard liveSocket == nil, let base = store.instance.baseURL else { return }
+        liveToken = store.instance.deviceToken
         let socket = ChatSocket(baseURL: base, token: store.instance.deviceToken)
         socket?.onFrame = { frame in
+            AdminUpdates.shared.heard(frame, in: store) // 🤖 a report, somebody asking
             // Presence needs no refetch — fold the transition straight into the
             // store (rows re-render off the published change).
             if frame.type == "presence", let uid = frame.user_id, let state = frame.presence {
@@ -513,7 +522,7 @@ struct ThreadListView: View {
             // same one reportableAdmins and isAdmin-gated UI read — a stale
             // copy would otherwise persist until the next msg/edit/delete.
             guard frame.ephemeral != true,
-                  ["msg", "edit", "delete", "role_changed", "pinned_changed"].contains(frame.type) else { return }
+                  (["msg", "edit", "delete", "role_changed", "pinned_changed"] + LevelKeys.frames).contains(frame.type) else { return }
             guard !refreshPending else { return }
             refreshPending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -591,7 +600,8 @@ struct ThreadDestination: View {
     var body: some View {
         if let t = store.threads.first(where: { $0.id == id }) {
             chatSurface(t)
-                .id(store.instance.id + "|" + t.id) // stable identity per thread (webview reused via FeedWebCache)
+                // Stable identity per thread (webview reused via FeedWebCache), 🤖 until the token is replaced.
+                .id(store.instance.id + "|" + t.id + "|" + store.instance.deviceToken)
                 .onAppear {
                     store.markRead(t)
                     store.reopenIfHidden(t) // opening a closed chat reopens it (mirrors web openThread)

@@ -2,10 +2,13 @@
 // apps' locked screens (./tools/dev test locked). It keeps nothing and signs
 // nobody in: the token a test puts in the app says what it should see.
 //
-//   node tools/fake-home.mjs [port]     prints its address
+//   node tools/fake-home.mjs [port [lchat]]     prints its address
 //
 // A token is "<account>.<answer>":
 //   account  key | both | device | phrase | unread   what can open the list
+//            one | many    signed in, with a key to one space or to three in
+//                          the list (SPACES). These keep what's saved to them.
+//            away          …with Sam's key to the space below
 //   answer   wait     nobody answers a request
 //            codes    another device answers, and never taps Allow
 //            allow    …and has already tapped it
@@ -19,27 +22,47 @@
 //                       ?wrong: it isn't the device it said it was.
 //   POST /test/answer   the slow one's code is ready
 //   POST /test/end      every request runs out
+//   POST /test/list     the lists of "one" and "many" are as they started
+//
+// Given an lchat binary, there's a real space too, with Sam in it:
+//   POST /test/space          a new one. Answers with Sam's key to it, as the
+//                             apps keep it.
+//   POST /test/space/<what>   remove | back | up | down | blocked (test-space.mjs)
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { commitFor, newApprovalKeys, openHandover, sealLabel, wrapForNewDevice } from "../home/web/static/approvals.js";
 import { exportDEK, importDEK, sealBlob } from "../home/web/static/crypto.js";
 import { derivePhrase, wrapDEKForPhrase } from "../home/web/static/phrase.js";
+import { testSpace } from "./test-space.mjs";
 
 export const PHRASE = "correct-horse-battery-staple-orbit-velvet-lantern";
 export const KEY = "A".repeat(43); // 32 zero bytes: a made-up account's
+export const SPACES = ["Choir", "Rowing", "Book club"];
 const KEY_ID = "credAAAAAAAAAAAAAAAA", DEVICE = "device/" + "A".repeat(22);
 
-export async function fakeHome(port = 0) {
+export async function fakeHome(port = 0, lchat = "") {
   const dek = await importDEK(KEY);
   const kek = (await derivePhrase(PHRASE)).kek;
   const wrap = { [KEY_ID]: "x", [DEVICE]: "x", "phrase/v1": await wrapDEKForPhrase(dek, kek) };
   const has = { key: [KEY_ID, "phrase/v1", DEVICE], both: ["phrase/v1", DEVICE], device: [DEVICE], phrase: ["phrase/v1"], unread: [DEVICE] };
+  // What a space in the list looks like: a key that isn't the one on the device.
+  const servers = SPACES.map((name) => ({ url: `https://${name.toLowerCase().replace(" ", "-")}.invalid`, name,
+    credentials: { token: "list-token", userPub: "list-pub", userPriv: "list-priv", name: "Sam" } }));
+  const holds = { one: servers.slice(0, 1), many: servers }, saved = {};
+  has.one = has.many = has.away = has.key;
+  let space;
+  const samsList = () => {
+    const { origin: url, groupName: name, deviceToken: token, userPub, userPriv, screenName } = space.instance();
+    holds.away = [{ url, name, credentials: { token, userPub, userPriv, name: screenName } }];
+    delete saved.away;
+  };
   const requests = new Map(), asks = new Map();
   let asked = 0;
 
   const server = createServer(async (req, res) => {
-    let body = "";
-    for await (const c of req) body += c;
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = Buffer.concat(chunks);
     const send = (status, out, headers = {}) => { res.writeHead(status, { "Content-Type": "application/json", ...headers }); res.end(Buffer.isBuffer(out) ? out : JSON.stringify(out ?? {})); };
     const [account, answer] = (req.headers.authorization || "").replace("Bearer ", "").split(".");
     const { pathname: path, searchParams: how } = new URL(req.url, "http://x");
@@ -48,11 +71,30 @@ export async function fakeHome(port = 0) {
       return send(200, {});
     }
     if (path === "/test/answer") { for (const a of asks.values()) a.slow = false; return send(200, {}); }
+    if (path === "/test/list") { for (const k in saved) delete saved[k]; return send(200, {}); }
+    if (path === "/test/space" && lchat) {
+      space?.close();
+      space = await testSpace(lchat);
+      samsList();
+      return send(200, space.instance());
+    }
+    if (path.startsWith("/test/space/") && space) {
+      await space[path.slice("/test/space/".length)]();
+      samsList();
+      return send(200, {});
+    }
     if (path === "/test/end") { asks.clear(); return send(200, {}); }
     if (path === "/api/features") return send(200, {});
     if (!has[account]) return send(404, {});
     if (answer === "offline") return req.socket.destroy();
     if (answer === "ended") return send(401, { error: "no such session" });
+    if (path === "/api/blob" && holds[account]) {
+      const at = (saved[account] ||= { version: 1, bytes: Buffer.from(await sealBlob({ v: 1, servers: holds[account] }, dek, Object.fromEntries(has[account].map((k) => [k, wrap[k]])))) });
+      if (req.method === "GET") return send(200, at.bytes, { ETag: `"${at.version}"` });
+      if (req.headers["if-match"] !== `"${at.version}"`) return send(409, {});
+      at.bytes = body;
+      return send(200, { version: ++at.version });
+    }
     if (path === "/api/blob" && req.method === "GET") {
       const keys = Object.fromEntries(has[account].map((k) => [k, wrap[k]]));
       return send(200, Buffer.from(await sealBlob({ v: 1, servers: [] }, dek, keys)), { ETag: '"1"' });
@@ -98,9 +140,11 @@ export async function fakeHome(port = 0) {
     return send(200, { state: r.pubN && answer === "allow" ? "approved" : "contributed", pub_a: r.keys.pub, nonce_a: r.keys.nonce });
   });
   await new Promise((done) => server.listen(port, "localhost", done));
-  return { url: `http://localhost:${server.address().port}`, close: () => server.close() };
+  return { url: `http://localhost:${server.address().port}`, close: () => { server.close(); space?.close(); } };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  console.log((await fakeHome(Number(process.argv[2]) || 0)).url);
+  const home = await fakeHome(Number(process.argv[2]) || 0, process.argv[3]);
+  process.on("SIGTERM", () => { home.close(); process.exit(); });
+  console.log(home.url);
 }

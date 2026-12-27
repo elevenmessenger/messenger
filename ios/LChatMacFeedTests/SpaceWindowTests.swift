@@ -33,6 +33,20 @@ final class SpaceWindowTests: XCTestCase {
         withExtendedLifetime(subscription) {}
     }
 
+    /// Settings shows a space with the store its window keeps, and borrowing it
+    /// neither starts a socket nor loses it when other spaces come and go.
+    func testBorrowingASpacesStoreStartsNothing() {
+        let lives = MacSpaceLives()
+        let inst = SavedInstance(origin: "https://borrow.invalid", deviceToken: "t", screenName: "Aoife", userPub: "", userPriv: "", myUserId: "a")
+        let store = lives.live(for: inst).store
+        XCTAssertFalse(lives.live(for: inst).hasSocket)
+        lives.retain(only: [inst.id, "https://other.invalid"])
+        lives.retain(only: [inst.id])
+        XCTAssertTrue(lives.live(for: inst).store === store)
+        lives.retain(only: [])
+        XCTAssertFalse(lives.live(for: inst).store === store, "gone once it's not in the rail")
+    }
+
     func testDropsForTheSameSpaceStayInTheirOwnWindow() {
         let first = MacAppState(), second = MacAppState(sharing: nil)
         let firstKey = first.paneKey("https://example.invalid")

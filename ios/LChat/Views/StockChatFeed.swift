@@ -969,7 +969,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 swipeTargetID = nil
                 if let ip = cv.indexPathForItem(at: g.location(in: cv)),
                    case .message(let id) = dataSource.itemIdentifier(for: ip),
-                   let idx = index(of: id), !current[idx].action,
+                   let idx = index(of: id), !current[idx].action, current[idx].raw.adminLine == nil,
                    !hooks.foldsAsMuted(current[idx]) {
                     // The row reads its drag by server id (FeedMessageRow).
                     swipeTargetID = current[idx].id

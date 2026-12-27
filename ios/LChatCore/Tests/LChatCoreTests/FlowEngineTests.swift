@@ -538,4 +538,50 @@ final class FlowEngineTests: XCTestCase {
         XCTAssertFalse(io.records.contains { $0.step != "finish" })
         XCTAssertEqual(io.records.count, 0)
     }
+
+    /// 🤖 Invited by name: they're new here, whatever the roster says.
+    func testANameFromTheInviteStillGetsAFirstWelcome() async throws {
+        for (named, first) in [(true, "Welcome! 👋"), (false, "Welcome back")] {
+            let env = nativeEnv(name: "Sam"), h = Harness()
+            env.flags["namedAtJoin"] = .bool(named)
+            FlowEngine(flow: try moduleFlow("welcome"), env: env, io: h).start()
+            await h.settle()
+            XCTAssertTrue(h.transcript.first?.text.hasPrefix(first) == true, h.transcript.first?.text ?? "nothing said")
+            XCTAssertFalse(h.transcript.contains { $0.text.contains("what should folks here call you") })
+        }
+    }
+
+    // MARK: a phrase made on another screen (ElevenConversationModel.phraseMade)
+
+    /// The welcome's end, with the phrase question due.
+    private func phraseRun() throws -> (FlowEngine, FlowEnv, Harness) {
+        let env = nativeEnv(name: "Sam"), h = Harness()
+        env.flags["phraseNudge"] = .bool(true)
+        env.live["bridge.hasPhrase"] = { .bool(false) }
+        return (FlowEngine(flow: try moduleFlow("welcome"), env: env, io: h), env, h)
+    }
+
+    func testAPhraseMadeBeforeElevenAsksIsNeverAskedFor() async throws {
+        let (engine, env, h) = try phraseRun()
+        env.live["bridge.hasPhrase"] = { .bool(true) }
+        ElevenConversationModel.phraseMade(asked: false, env: env)
+        await engine.enter("phrase-nudge")
+        await h.settle()
+        XCTAssertEqual(h.transcript.map(\.text), [])
+        XCTAssertTrue(h.records.isEmpty)
+    }
+
+    func testAPhraseMadeWhileElevenIsAskingAnswersIt() async throws {
+        let (engine, env, h) = try phraseRun()
+        await engine.enter("phrase-nudge")
+        await h.settle()
+        XCTAssertTrue(h.transcript.last?.text.hasPrefix("A phrase is a spare key") == true)
+        env.live["bridge.hasPhrase"] = { .bool(true) }
+        ElevenConversationModel.phraseMade(asked: true, env: env)
+        h.pendingDelays.removeFirst().fn()
+        await h.settle()
+        XCTAssertTrue(h.transcript.last?.text.hasPrefix("Done. Your phrase can now open your spaces") == true)
+        XCTAssertEqual(h.records.last?.step, "phrase-nudge")
+        XCTAssertEqual(h.records.last?.value, "made")
+    }
 }

@@ -18,7 +18,7 @@ extension SealedRecheck {
         case .fresh:
             app.syncHome()
         case .unlocked(let session, let contents):
-            _ = app.applyVault(contents.servers, removed: contents.removed)
+            _ = app.applyVault(contents)
             app.syncHome()
             await HomeSync.ensureDeviceWrap(session: session)
         default:

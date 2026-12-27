@@ -27,6 +27,10 @@ final class SpaceWindows {
         return states.object(forKey: window)
     }
 
+    func window(of app: MacAppState) -> NSWindow? {
+        (states.keyEnumerator().allObjects as? [NSWindow])?.first { states.object(forKey: $0) === app }
+    }
+
     func register(_ app: MacAppState, in window: NSWindow) {
         states.setObject(app, forKey: window)
     }

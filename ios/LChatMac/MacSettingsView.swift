@@ -60,7 +60,7 @@ struct MacSettingsView: View {
             Section("Profile") {
                 Picker("Space", selection: $selectedInstanceID) {
                     ForEach(app.instances) { inst in
-                        Text(app.instances.pickerLabel(for: inst)).tag(Optional(inst.id)) // address only for twins
+                        Text(app.pickerLabel(for: inst)).tag(Optional(inst.id)) // address only for twins
                     }
                 }
                 .disabled(savingPhoto)
@@ -195,8 +195,7 @@ struct MacSettingsView: View {
                     }
             }
         }
-        // No frame here — the Settings window's single fixed size lives on the
-        // TabView (LChatMacApp), so every tab shares it.
+        // No frame here: MacSettingsWindow sizes every pane.
         .fileImporter(isPresented: $choosingPhoto, allowedContentTypes: [.image]) { result in
             guard case .success(let url) = result else { return }
             Task { await applyPhoto(url) }

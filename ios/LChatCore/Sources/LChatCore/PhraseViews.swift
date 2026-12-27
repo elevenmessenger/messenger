@@ -91,6 +91,7 @@ public struct PhraseEntryView: View {
     @State private var gate = PhraseEntryGate()
     @FocusState private var focused: Bool
     @Environment(\.readableColors) private var readable
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(showsHeading: Bool = true, submitTitle: String = PhraseCopy.t("signin.submit"),
                 onSubmit: @escaping (String) async throws -> Void) {
@@ -100,6 +101,12 @@ public struct PhraseEntryView: View {
     }
 
     private var canonical: String { Phrase.normalise(text) }
+
+    /// At the largest text sizes "Show" goes under the box: beside it, it left
+    /// room for about one word.
+    private var boxAndShow: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -114,7 +121,7 @@ public struct PhraseEntryView: View {
             }
             Text(PhraseCopy.t("signin.label"))
                 .font(.subheadline.weight(.medium))
-            HStack(spacing: 8) {
+            boxAndShow {
                 Group {
                     if revealed {
                         TextField(PhraseCopy.t("signin.placeholder"), text: $text)

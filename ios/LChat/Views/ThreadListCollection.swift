@@ -15,6 +15,7 @@ import UIKit
 // the reference for feeling natively UIKit.)
 struct ThreadListCollection: UIViewControllerRepresentable {
     var threads: [ChatThread]
+    var signedOut = false // 🤖 by the space: the line about it goes above the chats
     var onSelect: (String) -> Void
     var onClose: (ChatThread) -> Void
     var onPin: (ChatThread) -> Void
@@ -29,12 +30,13 @@ struct ThreadListCollection: UIViewControllerRepresentable {
         vc.onPin = onPin
         vc.onToggleUnread = onToggleUnread
         vc.onMute = onMute
-        vc.apply(threads)
+        vc.apply(threads, signedOut: signedOut)
     }
 }
 
 final class ThreadListController: UICollectionViewController {
-    private enum Section { case main }
+    private enum Section { case notice, main }
+    private static let notice = "signed-out" // the one row in `notice`, and no chat's id
 
     var onSelect: ((String) -> Void)?
     var onClose: ((ChatThread) -> Void)?
@@ -44,6 +46,7 @@ final class ThreadListController: UICollectionViewController {
 
     private var threadsByID: [String: ChatThread] = [:]
     private var latestThreads: [ChatThread] = []
+    private var signedOut = false
     private var dataSource: UICollectionViewDiffableDataSource<Section, String>!
     private var populated = false
     // Mirrors the applied snapshot's row count for the separator handler.
@@ -107,6 +110,10 @@ final class ThreadListController: UICollectionViewController {
         // across a layout pass.
         config.itemSeparatorHandler = { [weak self] indexPath, proposed in
             var sep = proposed
+            if self?.isNotice(indexPath) == true {
+                (sep.topSeparatorVisibility, sep.bottomSeparatorVisibility) = (.hidden, .hidden)
+                return sep
+            }
             if indexPath.item == 0 { sep.topSeparatorVisibility = .hidden }
             if indexPath.item == (self?.itemCount ?? 0) - 1 {
                 sep.bottomSeparatorVisibility = .hidden
@@ -122,13 +129,24 @@ final class ThreadListController: UICollectionViewController {
                 .margins(.vertical, 10)
             cell.accessories = [.disclosureIndicator()]
         }
+        // A row, not a bar over the list: a bar covered the first chat, and at the
+        // largest text most of the screen.
+        let notice = UICollectionView.CellRegistration<UICollectionViewListCell, String> { cell, _, _ in
+            cell.contentConfiguration = UIHostingConfiguration { SignedOutLine().font(.subheadline) }.margins(.all, 0)
+            cell.backgroundConfiguration = UIBackgroundConfiguration.clear()
+            cell.backgroundConfiguration?.backgroundColor = .secondarySystemBackground
+        }
         dataSource = UICollectionViewDiffableDataSource<Section, String>(collectionView: collectionView) {
             cv, indexPath, id in
-            cv.dequeueConfiguredReusableCell(using: cell, for: indexPath, item: id)
+            cv.dequeueConfiguredReusableCell(using: id == Self.notice ? notice : cell, for: indexPath, item: id)
         }
 
-        apply(latestThreads) // data set before the view loaded
+        apply(latestThreads, signedOut: signedOut) // data set before the view loaded
     }
+
+    private func isNotice(_ at: IndexPath) -> Bool { signedOut && at.section == 0 }
+    override func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt at: IndexPath) -> Bool { !isNotice(at) }
+    override func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt at: IndexPath) -> Bool { !isNotice(at) }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -159,14 +177,19 @@ final class ThreadListController: UICollectionViewController {
         top.setContentScrollView(collectionView, for: .top)
     }
 
-    func apply(_ threads: [ChatThread]) {
+    func apply(_ threads: [ChatThread], signedOut: Bool) {
         latestThreads = threads
+        self.signedOut = signedOut
         guard isViewLoaded, dataSource != nil else { return } // deferred to viewDidLoad
         let previous = threadsByID
         threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let ids = threads.map(\.id)
         itemCount = ids.count
         var snap = NSDiffableDataSourceSnapshot<Section, String>()
+        if signedOut {
+            snap.appendSections([.notice])
+            snap.appendItems([Self.notice], toSection: .notice)
+        }
         snap.appendSections([.main])
         snap.appendItems(ids, toSection: .main)
         // Surviving rows re-render (fresh preview / time / unread dot) — but

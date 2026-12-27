@@ -15,7 +15,7 @@ final class ApprovalSheetUITests: FakeHomeTestCase {
         for l in ["light", "dark", "largest"] {
             look = l
             otherDevice("end")
-            launch("both.wait", key: String(repeating: "A", count: 43))
+            launch("both.wait", key: Self.key)
             see("Welcome to Eleven")
             behind = app.buttons.allElementsBoundByIndex.map(\.label)
 

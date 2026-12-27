@@ -55,22 +55,11 @@ final class AppState: ObservableObject {
     private var sealedAvatarAttempted: Set<String> = []
 
     init() {
+        #if DEBUG
+        TestDoors.open() // 🤖 a made-up sign-in and spaces, for LChatUITests
+        #endif
         instances = InstancesStore.load()
         #if DEBUG
-        // 🤖 A sign-in with no key, straight onto the locked screen
-        // (LockedScreenUITests), or with a made-up one, to approve another
-        // device (ApprovalSheetUITests). Never against the real home.
-        if HomeBase.url != HomeBase.production,
-           let token = ProcessInfo.processInfo.environment["LCHAT_TEST_HOME_TOKEN"], !token.isEmpty {
-            let key = (ProcessInfo.processInfo.environment["LCHAT_TEST_HOME_KEY"]).flatMap { Data(base64urlEncoded: $0) }
-            HomeSessionStore.save(key.map { HomeSession(token: token, credentialID: "x", dek: .init(data: $0)) } ?? HomeSession(token: token))
-            // A UI test can't turn the simulator dark from inside (it hangs).
-            if ProcessInfo.processInfo.environment["LCHAT_TEST_DARK"] != nil {
-                NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main) { n in
-                    MainActor.assumeIsolated { (n.object as? UIWindow)?.overrideUserInterfaceStyle = .dark }
-                }
-            }
-        }
         // The sim rig's door (LChatUITests, 2026-07-21): a dev-server join
         // link in the environment seeds the space natively — no accounts
         // flow, no hands. Debug-only, and only into an empty install.
@@ -78,11 +67,12 @@ final class AppState: ObservableObject {
            let link = ProcessInfo.processInfo.environment["LCHAT_DEV_JOIN"],
            !link.isEmpty {
             Task { @MainActor in
-                guard self.instances.isEmpty,
-                      let inst = try? await SpaceClaim.claim(
-                          setupLink: link, screenName: "Sim") else { return }
-                self.instances.append(inst)
-                InstancesStore.save(self.instances)
+                guard self.instances.isEmpty else { return }
+                for one in link.split(separator: " ") { // several spaces, one link each
+                    guard let inst = try? await SpaceClaim.claim(setupLink: String(one), screenName: "Sim") else { continue }
+                    self.instances.append(inst)
+                    InstancesStore.save(self.instances)
+                }
             }
         }
         #endif
@@ -167,6 +157,7 @@ final class AppState: ObservableObject {
     func add(_ inst: SavedInstance) {
         var inst = inst
         if inst.addedAt == nil { inst.addedAt = Date().timeIntervalSince1970 * 1000 }
+        SpaceKeys.update { [had = instances.first { $0.id == inst.id }] in $0.joined(inst, over: had) }
         if let i = instances.firstIndex(where: { $0.id == inst.id }) {
             instances[i] = inst
         } else {
@@ -178,6 +169,7 @@ final class AppState: ObservableObject {
 
     func remove(_ inst: SavedInstance) {
         instances.removeAll { $0.id == inst.id }
+        SpaceKeys.update { $0.forgetSetAside(at: inst.origin) }
         InstancesStore.save(instances)
         ThreadListSnapshot.clear(origin: inst.origin) // no keys linger for a space we left
         let id = inst.id
@@ -253,6 +245,7 @@ final class AppState: ObservableObject {
     /// vault-wins rule as sign-in. No push back: the device state now equals
     /// the vault.
     func merge(vault contents: HomeVault.Contents) {
+        SpaceKeys.update { $0.saw(contents) }
         dropTombstoned(contents.removed)
         for s in contents.servers {
             guard let creds = s.credentials,
@@ -274,6 +267,7 @@ final class AppState: ObservableObject {
         applyVault(contents.servers.map {
             (url: $0.url, starred: $0.isStarred, archived: $0.isArchived, name: $0.name)
         })
+        rescueSpaces(from: contents.servers, removed: contents.removed)
     }
 
     /// Apply home-page removals to this device: drop any instance whose vault
@@ -377,6 +371,7 @@ final class NavModel: ObservableObject {
 enum Route: Hashable {
     case chats
     case thread(String)
+    case admin(AdminPlace) // 🤖 a page of the space's Admin (AdminScreen.swift)
     case spaceApp(String) // a space-wide app's full-pane surface (docs/native-apps.md phase 4)
 }
 
@@ -407,6 +402,7 @@ struct RootView: View {
     // 🤖 Set when the last save before sign-out didn't land (SignOutGuard):
     // the wipe waits for the member's choice.
     @State private var unsavedSignOut: HomePushOutcome?
+    @State private var keysLost: KeysLost? // 🤖 …or it did, and the account has other keys
     // Create-a-space (the goes-to-eleven flow): whether home offers it (GET
     // /api/features), and the in-flight model while the instrument is up
     // (item-based presentation — no present-before-content race).
@@ -432,7 +428,8 @@ struct RootView: View {
                                        // confirmation says so (the web's guard).
                                        Task {
                                            signOutRisk = await HomeSync.signOutRisk()
-                                           confirmSignOut = true
+                                           keysLost = signOutRisk == .none ? KeysLost(app.instances) : nil
+                                           confirmSignOut = keysLost == nil
                                        }
                                    },
                                    onCreate: { createModel = makeCreateModel() })
@@ -455,9 +452,15 @@ struct RootView: View {
                     } else {
                         ProgressView()
                     }
+                case .admin(let place):
+                    if let store = nav.store {
+                        AdminScreen(store: store, place: place, path: $path)
+                    } else {
+                        ProgressView()
+                    }
                 case .spaceApp(let app):
                     if let store = nav.store {
-                        SpaceAppScreen(store: store, app: app)
+                        SpaceAppScreen(store: store, app: app).id(ObjectIdentifier(store))
                     } else {
                         ProgressView()
                     }
@@ -481,6 +484,7 @@ struct RootView: View {
         } message: {
             Text(SignOutGuard.unsavedMessage(after: unsavedSignOut ?? .failed, device: DeviceName.current))
         }
+        .keysLostQuestion($keysLost, device: DeviceName.current) { signOut(losingKeys: true) }
         // Load server photos once at launch (and when the server set changes) so both
         // the toolbar space button and the switcher show them without opening anything.
         .task(id: Set(app.instances.map(\.id))) { await app.loadServerAvatars() }
@@ -516,7 +520,6 @@ struct RootView: View {
             pullHome()
             resumeKnocks()
             recheckSealed()
-            routeChangelogTap()
             // The DEK-sync migrate-by-addition moment (#1089, flag-gated):
             // an existing signed-in install adds the synchronizable DEK item
             // on its first unlocked launch — write-gated on the account
@@ -547,10 +550,11 @@ struct RootView: View {
             nav.selectInstance(inst, remember: false)
             push.enablePush()
         }
+        .modifier(NewKeys(app: app, nav: nav, push: push, path: $path) { pullHome() })
         // A tap that arrives while we're already up: the published id changes and
         // this fires. (onAppear covers the cold-launch case where it was set first.)
         .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }
-        .onChange(of: push.pendingChangelogTap) { _, _ in routeChangelogTap() }
+        .modifier(AdminBannerTap(app: app, nav: nav, push: push, path: $path, currentSpaceID: $currentSpaceID))
         // 🤖 An approval push (arriving, or tapped): look at the inbox now
         // and bring the approval screen up on it.
         .onChange(of: push.approvalPing) { _, _ in
@@ -609,7 +613,6 @@ struct RootView: View {
             // home page (or another device) lands here without a re-sign-in.
             if phase == .active {
                 routeNotificationTap()
-                routeChangelogTap()
                 pullHome()
                 resumeKnocks()
                 recheckSealed()
@@ -803,7 +806,7 @@ struct RootView: View {
         // saved to your Eleven account yet" line) retries on each return.
         else if HomeSaveStatus.shared.state == .failed { HomeSync.pushSoon(instances: app.instances) }
         Task {
-            if let contents = await HomeSync.pull() { app.merge(vault: contents) }
+            if let contents = await app.pullList() { app.merge(vault: contents) }
         }
     }
 
@@ -881,18 +884,6 @@ struct RootView: View {
         }
     }
 
-    // A tapped "What's new" banner (the release-notes push, internal/messenger/announce.go). The
-    // payload carries no thread id — the Admin thread's name rides encrypted, so
-    // the server can't address it — so resolve locally: open the CURRENT space's
-    // Admin app-thread if it has one, else just land in the app. The banner
-    // title names the space, so a multi-space admin can see which one updated.
-    private func routeChangelogTap() {
-        guard scenePhase == .active, push.pendingChangelogTap else { return }
-        push.pendingChangelogTap = false
-        guard let admin = nav.store?.threads.first(where: { $0.appId == "admin" }) else { return }
-        if path.last != .thread(admin.id) { path = [.chats, .thread(admin.id)] }
-    }
-
     // Opening a space is an ordinary navigation: the chat list slides in with
     // its chrome, and shows the loading scene itself if its messages aren't
     // there yet (ThreadListView's first-load overlay).
@@ -931,7 +922,7 @@ struct RootView: View {
     // seconds-old changes are in the account before the wipe; then wipe, drop
     // the in-memory mirrors, and fold to first-run in place. The destructive
     // confirmation already happened (RootView's dialog).
-    private func signOut(force: Bool = false) {
+    private func signOut(force: Bool = false, losingKeys: Bool = false) {
         Task {
             if let session = HomeSessionStore.load() {
                 // 🤖 Save first; wipe only what the account already holds
@@ -941,6 +932,7 @@ struct RootView: View {
                     unsavedSignOut = outcome
                     return
                 }
+                if !force, !losingKeys, let lost = KeysLost(app.instances) { return keysLost = lost }
                 // 🤖 This device's key is about to be wiped — take its wrap out
                 // of the vault too (never the last way in; best effort).
                 await HomeSync.retireDeviceWrap(token: session.token)

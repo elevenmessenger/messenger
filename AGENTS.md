@@ -290,6 +290,14 @@ Frontend module layout:
 - 🤖 `home/web/static/savedmerge.js` — putting two copies of the saved list
   together (pure, tested): an entry without a key never replaces one that has
   it, and what the person changed in this tab still counts. Every merge uses it.
+- 🤖 `ios/LChatCore/Sources/LChatCore/SpaceKeys.swift` — which of two different
+  keys to a space wins, this device's or the saved list's. When it can't tell,
+  both stay where they are. A device its space turned away takes the list's
+  once the space accepts it. Every push and every merge asks it.
+- 🤖 `ios/LChatCore/Sources/LChatCore/KeysLost.swift` — signing out of a device
+  that holds a key the list has another one to: when to ask, and the words.
+- 🤖 `ios/LChatCore/Sources/LChatCore/SignedOutBySpace.swift` — a space that has
+  signed the person out: when the apps may say so, and the line itself.
 - 🤖 `home/web/static/homebilling.js` — paying for and making spaces: upgrade
   (tiers, bands, Stripe checkout/portal), keep a demo space, create a space
   (the fader + proof-of-work), the pay-first claim, the create screen.
@@ -326,6 +334,22 @@ Frontend module layout:
   button and one quiet link, and what the sheet behind the link lists (pure,
   tested; `homedevices.js` paints it). Natively `LockedScreen.swift` +
   `UnlockScreen.swift`, with text colours from `ReadableColors.swift` (AA).
+- 🤖 Admin, natively: `AdminWords.swift` (the web's words, held to them by
+  `test/adminwords-native.test.mjs`), `AdminPeople.swift` (the list of everyone),
+  `AdminModel.swift` (what's read, and each change), `AdminPages.swift` and
+  `AdminPersonPage.swift` (the pages), `AdminReports.swift` (reports, and a warning
+  that's sent once), `AdminLinks.swift` (who's asking to join, the join links,
+  and who can invite), `AdminSpace.swift` (the name and photo, updates and the
+  repair), `AdminApps.swift` (what members can use and make, the bots, and the
+  installed apps) and `AdminLevels.swift` (the access levels, who's in them, their
+  keys and what they cost), each with its words and pages beside it, `AdminField.swift`
+  (something to write in), `SpaceBranding.swift` (the
+  twin of `sealedbranding.js`: changing the name and photo, sealed or not), `AdminActs.swift`
+  (asking first, and saying how it went), and the iPhone's `AdminScreen.swift`.
+  On the Mac it's in Settings: `MacSettingsWindow.swift` (the window, and `MacSettingsRoute` to open
+  it at a page), `MacAdminSpace.swift` (one space), and `AdminSpaces.swift` (which
+  spaces this person runs, and what's waiting in each). A level's key is handed on
+  to whoever's still without one by `LevelKeys.swift`, whether or not Admin is open.
 - 🤖 Letting a new device in, natively: `HomeApprovalModels.swift` (the
   exchange and its inbox), `HomeApprovalViews.swift` (the screen, an iPhone
   sheet) and `ios/LChatMac/MacApprovalWindow.swift` (the Mac's own window and
@@ -391,11 +415,12 @@ Frontend module layout:
   (`adminwords.js`). Browser suite: `test/remove-person.browser.mjs`.
 - 🤖 `deeplinks.js` — what the address or a tapped notification asked for (a chat,
   a link to a message, a release note), and going there.
-- 🤖 `adminnotes.js` + `adminchat.js` — Admin's chat, which is updates only on the
+- 🤖 `adminnotes.js` + `adminchat.js` — Admin's chat, which is updates only, on the
   web: which release notes are posted there, and only once (rules pure, tested),
   and when. The lines about reports and requests to join, and its Settings button,
-  are in `adminway.js`. The iPhone's half: `AdminNotes.swift`. Browser suite:
-  `test/admin-notes.browser.mjs`.
+  are in `adminway.js`. Browser suite: `test/admin-notes.browser.mjs`. In the
+  apps: `AdminNotes.swift` (the notes), `AdminChatLine.swift` (a line and its
+  button) and `AdminUpdates.swift` (writing the lines, if no browser has).
 - 🤖 `adminway.js` + `adminpage.js` — Admin as a page of its own over the chats, at
   `#admin` and `#admin/<topic>` (`admintopics.js`): the first is every way in and
   out, losing the role while it's open, and the frames only admins get; the second
@@ -960,6 +985,11 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  = point DEVELOPER_DIR at an Xcode with that
                                    #  platform.
 ./tools/dev alt [slug]             # Build + launch a side-by-side dev alt of the Mac app
+./tools/dev testbuild mac|ios <version> <build>
+                                   # "Eleven Test", for trying before a release: Release
+                                   #  settings, green icon. Builds only; prints how to
+                                   #  install it. The Mac one can't see the real app's
+                                   #  spaces; the iPhone one replaces the released app
 ./tools/dev up [flags]             # Start local dev server (persistent config)
                                    #  + the webhook-ingest sidecar (--no-hooks skips)
                                    #  flags pass to lchat-dev-up: --clean, --onboarding,
@@ -982,10 +1012,15 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  Includes the perf GATES (docs/performance.md).
 ./tools/dev test iosfeed [T…]      # iPhone feed tests (ios/LChatFeedTests): the real
                                    #  StockChatFeed in a simulator over a fake model.
+./tools/dev test admin [look…]     # The iPhone's Admin over a real local space (tools/admin-space.mjs), in light,
+                                   #  dark and the largest text. LCHAT_SHOTS=<folder> keeps pictures.
+./tools/dev test admin mac [look]  # The same space in the Mac's Settings window, in light and dark.
 ./tools/dev test locked [ios|mac]  # The locked + approval screens over a fake home (tools/fake-home.mjs):
                                    #  taps + Apple's accessibility audit in a simulator,
                                    #  an off-screen window on the Mac. LCHAT_SHOTS=<folder>
                                    #  keeps a picture of each.
+./tools/dev test adminbanner       # A tapped "What's new" or report banner on the iPhone, against two real
+                                   #  spaces with the same name (tools/admin-banner-spaces.mjs).
 ./tools/dev test macswitch         # The REAL Mac chat pane (NativeChatView) against a
                                    #  throwaway seeded server: fails if switching chats
                                    #  moves a revealed transcript (docs/performance.md

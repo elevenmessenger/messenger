@@ -2,7 +2,8 @@ import LChatCore
 import SwiftUI
 
 // 🤖 The second question when the save before sign-out didn't land: retry,
-// lose the unsaved spaces, or cancel. Attached wherever Sign Out… lives.
+// lose the unsaved spaces, or cancel. And the one for when the account has a
+// different key to a space (KeysLost). Attached wherever Sign Out… lives.
 struct MacUnsavedSignOut: ViewModifier {
     @ObservedObject var model: MacHomeSignIn
     let app: MacAppState
@@ -22,5 +23,17 @@ struct MacUnsavedSignOut: ViewModifier {
         } message: {
             Text(SignOutGuard.unsavedMessage(after: model.unsavedSignOut ?? .failed, device: "Mac"))
         }
+        .keysLostQuestion($model.keysLost, device: "Mac") {
+            Task { await model.signOut(from: app, losingKeys: true) }
+        }
+    }
+}
+
+extension MacHomeSignIn {
+    /// Asks about the keys instead of the usual question, unless this Mac being
+    /// the only way in comes first. Then the keys are asked about after the save.
+    func asksAboutKeys(_ risk: HomeSync.SignOutRisk, _ app: MacAppState) -> Bool {
+        keysLost = risk == .none ? KeysLost(app.instancesInRailOrder()) : nil
+        return keysLost != nil
     }
 }

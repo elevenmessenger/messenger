@@ -193,6 +193,9 @@ public struct MessagePayload: Codable, Equatable, Sendable {
     // an admin" framing. Inside the ciphertext, so the server can't tell a
     // warning from a hello. Vector: admin_warning_message in chat.json.
     public var warn: Bool?
+    // 🤖 A line in Admin's chat (AdminChatLine.swift). Made on this device, never
+    // sent: kept with the message only so the store hands it back.
+    public var adminLine: AdminChatLine?
     // Reaction event fields (type == "reaction"):
     public var targetSid: Int64?  // message id being reacted to
     public var targetUid: String? // the reacted-to message's AUTHOR — stamped by the
@@ -361,9 +364,20 @@ public struct TierRow: Codable, Identifiable {
 
     public var visibility: String? = nil
     public var hidden: Bool? = nil
+    /// The public key of each member still waiting for the level's key, for
+    /// somebody who has it and may share no chat with them.
+    public var needs: [String: String]? = nil
+    /// For an admin: everyone with a payment coming up for it. There can be some
+    /// when it's no longer for sale.
+    public var paying: [String]? = nil
+    /// Everyone who had its key has gone, so it can't be used any more.
+    public var key_lost: Bool? = nil
 
     /// A sellable level — a member can subscribe to it.
     public var sellable: Bool { (price_cents ?? 0) > 0 }
+    /// Somebody may be paying for it, so deleting it stops that.
+    var paidFor: Bool { sellable || !(paying ?? []).isEmpty }
+    func paid(by id: String) -> Bool { (paying ?? []).contains(id) }
     /// The requesting member has (or recently had) a subscription here.
     public var subscribed: Bool { !(status ?? "").isEmpty }
     /// Price as "€5" (symbol-lite: falls back to the code when unknown), or nil.
